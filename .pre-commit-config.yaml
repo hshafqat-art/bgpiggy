@@ -1,0 +1,110 @@
+repos:
+  # General hooks for all file types
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.4.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-added-large-files
+      - id: check-case-conflict
+      - id: check-merge-conflict
+      - id: check-executables-have-shebangs
+
+  # Docker linting
+  - repo: https://github.com/hadolint/hadolint
+    rev: v2.12.0
+    hooks:
+      - id: hadolint-docker
+        files: ^.*Dockerfile.*$
+        args: ['--ignore', 'DL3007', '--ignore', 'DL3008', '--ignore', 'DL3013']
+
+  # Shell script linting
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.9.0.5
+    hooks:
+      - id: shellcheck
+        files: \.(sh|bash)$
+
+  # Python formatting and linting
+  - repo: https://github.com/psf/black
+    rev: 24.8.0
+    hooks:
+      - id: black
+        language_version: python3
+        files: \.(py|pyi)$
+
+  - repo: https://github.com/pycqa/isort
+    rev: 5.13.2 # last version of isort that supports python 3.8
+    hooks:
+      - id: isort
+        name: isort (python)
+        files: ^asap-tools/data-sources/prometheus-exporters/.*\.py$
+        args: ["--settings-file", "asap-tools/data-sources/prometheus-exporters/.isort.cfg"]
+
+  - repo: https://github.com/pycqa/flake8
+    rev: 6.1.0
+    hooks:
+      - id: flake8
+        files: \.(py|pyi)$
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: "v1.14.1"
+    hooks:
+      - id: mypy
+        files: ^asap-tools/data-sources/prometheus-exporters/.*\.py$
+        args: [--config-file=asap-tools/data-sources/prometheus-exporters/.mypy.ini]
+
+      - id: mypy
+        files: ^asap-tools/queriers/prometheus-client/
+        args: [--config-file=asap-tools/queriers/prometheus-client/pyproject.toml]
+        additional_dependencies:
+          - types-requests
+          - types-PyYAML
+          - typing-extensions
+          - numpy
+          - prometheus-client
+          - urllib3
+
+  # Rust formatting, linting, and tests (workspace-level)
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: cargo fmt
+        description: Format all Rust workspace crates with rustfmt.
+        entry: bash -c 'cargo fmt --all -- --check'
+        language: system
+        files: \.rs$
+        pass_filenames: false
+
+      - id: cargo-check
+        name: cargo check
+        description: Check the workspace for errors.
+        entry: bash -c 'cargo check --workspace'
+        language: system
+        files: \.rs$
+        pass_filenames: false
+
+      - id: cargo-clippy
+        name: cargo clippy
+        description: Lint all Rust workspace crates.
+        entry: bash -c 'cargo clippy --workspace --all-targets --all-features -- -D warnings'
+        language: system
+        files: \.rs$
+        pass_filenames: false
+
+      - id: cargo-test
+        name: cargo test
+        description: Run all Rust workspace tests.
+        entry: bash -c 'cargo test --workspace'
+        language: system
+        files: \.rs$
+        pass_filenames: false
+
+      - id: pytest-summary-ingest
+        name: pytest (asap-summary-ingest)
+        description: Run asap-summary-ingest unit tests against vendored promql_utilities.
+        entry: bash -c 'pip install -q -e asap-common/dependencies/py/promql_utilities/ && python3 -m pytest asap-summary-ingest/tests/'
+        language: system
+        files: ^(asap-summary-ingest|asap-common/dependencies/py)/
+        pass_filenames: false

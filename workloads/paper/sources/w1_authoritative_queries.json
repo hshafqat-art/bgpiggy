@@ -1,0 +1,122 @@
+[
+  {
+    "id": "q001",
+    "family": "core_aggregate",
+    "question": "q001",
+    "sql": "SELECT count(*) AS total_updates FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'"
+  },
+  {
+    "id": "q002",
+    "family": "core_aggregate",
+    "question": "q002",
+    "sql": "SELECT operation, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY operation ORDER BY cnt DESC"
+  },
+  {
+    "id": "q003",
+    "family": "core_aggregate",
+    "question": "q003",
+    "sql": "SELECT toStartOfHour(timestamp) AS hour, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY hour ORDER BY hour"
+  },
+  {
+    "id": "q007",
+    "family": "core_aggregate",
+    "question": "q007",
+    "sql": "SELECT prefix, count(*) AS updates FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY prefix ORDER BY updates DESC LIMIT 20"
+  },
+  {
+    "id": "q010",
+    "family": "core_aggregate",
+    "question": "q010",
+    "sql": "SELECT peer_asn, count(*) AS updates FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY peer_asn ORDER BY updates DESC LIMIT 25"
+  },
+  {
+    "id": "q011",
+    "family": "core_aggregate",
+    "question": "q011",
+    "sql": "SELECT uniqExact(peer_ip) AS distinct_peers FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'"
+  },
+  {
+    "id": "q012",
+    "family": "core_aggregate",
+    "question": "q012",
+    "sql": "SELECT toDate(timestamp) AS day, uniqExact(prefix) AS distinct_prefixes FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY day ORDER BY day"
+  },
+  {
+    "id": "q026",
+    "family": "core_aggregate",
+    "question": "q026",
+    "sql": "SELECT prefix, count(*) AS total_events,        countIf(operation = 'A') AS announcements,        countIf(operation = 'W') AS withdrawals FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY prefix HAVING withdrawals > 5 AND announcements > 5 ORDER BY total_events DESC LIMIT 30"
+  },
+  {
+    "id": "q027",
+    "family": "core_aggregate",
+    "question": "q027",
+    "sql": "SELECT peer_ip, peer_asn,        countIf(operation = 'W') AS withdrawals,        count(*) AS total FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY peer_ip, peer_asn ORDER BY withdrawals DESC LIMIT 25"
+  },
+  {
+    "id": "q029",
+    "family": "core_aggregate",
+    "question": "q029",
+    "sql": "SELECT communities, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'   AND communities != '' GROUP BY communities ORDER BY cnt DESC LIMIT 30"
+  },
+  {
+    "id": "q034",
+    "family": "core_aggregate",
+    "question": "q034",
+    "sql": "SELECT med, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY med ORDER BY cnt DESC LIMIT 30"
+  },
+  {
+    "id": "q038",
+    "family": "core_aggregate",
+    "question": "q038",
+    "sql": "SELECT prefix, uniqExact(next_hop) AS distinct_next_hops FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY prefix HAVING distinct_next_hops > 1 ORDER BY distinct_next_hops DESC LIMIT 30"
+  },
+  {
+    "id": "q054",
+    "family": "core_aggregate",
+    "question": "q054",
+    "sql": "SELECT peer_ip, min(timestamp) AS first_seen, max(timestamp) AS last_seen, count(*) AS total_updates FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY peer_ip ORDER BY total_updates DESC LIMIT 30"
+  },
+  {
+    "id": "q060",
+    "family": "core_aggregate",
+    "question": "q060",
+    "sql": "SELECT source_file, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY source_file ORDER BY cnt DESC LIMIT 50"
+  },
+  {
+    "id": "q066",
+    "family": "core_aggregate",
+    "question": "q066",
+    "sql": "SELECT prefix, uniqExact(peer_ip) AS distinct_peers FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY prefix ORDER BY distinct_peers DESC LIMIT 25"
+  },
+  {
+    "id": "q073",
+    "family": "core_aggregate",
+    "question": "q073",
+    "sql": "SELECT peer_ip, peer_asn, uniqExact(prefix) AS distinct_prefixes FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY peer_ip, peer_asn ORDER BY distinct_prefixes DESC LIMIT 20"
+  },
+  {
+    "id": "q095",
+    "family": "core_aggregate",
+    "question": "q095",
+    "sql": "SELECT prefix,        countIf(operation = 'A') AS announcements,        countIf(operation = 'W') AS withdrawals,        count(*) AS total FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY prefix ORDER BY total DESC LIMIT 30"
+  },
+  {
+    "id": "q104",
+    "family": "core_aggregate",
+    "question": "q104",
+    "sql": "SELECT prefix, uniqExact(peer_ip) AS peer_count FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY prefix ORDER BY peer_count DESC LIMIT 10"
+  },
+  {
+    "id": "q124",
+    "family": "core_aggregate",
+    "question": "q124",
+    "sql": "SELECT peer_asn, uniqExact(prefix) AS distinct_prefixes, count(*) AS total_updates FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY peer_asn ORDER BY total_updates DESC LIMIT 10"
+  },
+  {
+    "id": "q132",
+    "family": "core_aggregate",
+    "question": "q132",
+    "sql": "SELECT peer_asn, uniqExact(prefix) AS distinct_prefixes FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY peer_asn ORDER BY distinct_prefixes DESC LIMIT 10"
+  }
+]

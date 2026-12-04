@@ -1,0 +1,300 @@
+name: bgp_main_w3_stateful_v1
+version: 1
+collector: rrc00
+trace:
+  source: RIPE RIS updates
+  start: '2024-01-02 00:00:00'
+  publish_interval_ms: 300000
+  warmup_hours: 0
+  measurement_hours: 6
+supported_rollups_ms:
+- 60000
+- 300000
+- 900000
+- 3600000
+- 21600000
+- 86400000
+evaluation:
+  continuous_ingest: true
+  execute_at_declared_cadence: true
+  dashboard_copies: 4
+  resource_profiles: 4
+  max_panes_per_query: 32
+queries:
+- id: q078
+  title: Distribution of per-prefix update counts from a monitored peer (rolling 1 hour)
+  class: w3_stateful
+  workload_class: w3_stateful
+  operational_use: Route-churn distribution
+  profile_scope: peer_asn
+  slot: 1
+  range_ms: 3600000
+  cadence_ms: 60000
+  latency_slo_ms: 500
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w3_authoritative_queries.json#q078
+  sql: SELECT update_count, count(*) AS num_prefixes FROM (   SELECT prefix, count(*) AS update_count   FROM bgp.bgp_updates   WHERE
+    collector = 'rrc00'     AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'   GROUP
+    BY prefix ) GROUP BY update_count ORDER BY update_count
+- id: q083
+  title: Withdrawals for prefixes announced by a monitored origin ASN (rolling 6 hours)
+  class: w3_stateful
+  workload_class: w3_stateful
+  operational_use: Origin-conditioned withdrawal diagnosis
+  profile_scope: path_asn_parameter
+  slot: 2
+  range_ms: 21600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: exact
+  retention_ms: 21900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w3_authoritative_queries.json#q083
+  sql: SELECT prefix, count(*) AS withdrawals FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'W'   AND
+    prefix IN (     SELECT DISTINCT prefix FROM bgp.bgp_updates     WHERE collector = 'rrc00' AND operation = 'A'       AND
+    match(as_path, '(^| )__RESOURCE_ASN__$')       AND timestamp >= '2024-01-27 20:00:00' AND timestamp < '2024-01-27
+    21:00:00'   )   AND timestamp >= '2024-01-27 20:00:00' AND timestamp < '2024-01-27 21:00:00' GROUP BY prefix
+    ORDER BY withdrawals DESC
+- id: q087
+  title: Announcement/withdrawal percentage for a monitored peer (rolling 1 hour)
+  class: w3_stateful
+  workload_class: w3_stateful
+  operational_use: Peer operation-mix percentage
+  profile_scope: peer_asn
+  slot: 3
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact_topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w3_authoritative_queries.json#q087
+  sql: SELECT operation, count(*) AS cnt, round(count(*) * 100.0 / sum(count(*)) OVER (), 2) AS pct FROM bgp.bgp_updates
+    WHERE collector = 'rrc00'   AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-02-01 00:00:00' GROUP
+    BY operation
+- id: q113
+  title: Withdrawal-only sessions for a monitored peer ASN (rolling 1 hour)
+  class: w3_stateful
+  workload_class: w3_stateful
+  operational_use: Withdrawal-only session detection
+  profile_scope: peer_asn
+  slot: 4
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact_topk
+    key_columns:
+    - 0
+    score_column: 1
+    ip_columns:
+    - 0
+  source_query: workloads/paper/sources/w3_authoritative_queries.json#q113
+  sql: SELECT peer_ip, count(*) AS withdrawal_cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp
+    >= '2024-01-29 00:00:00' AND timestamp < '2024-01-30 00:00:00' GROUP BY peer_ip HAVING countIf(operation = 'A')
+    = 0 AND countIf(operation = 'W') > 0 ORDER BY withdrawal_cnt DESC LIMIT 20
+- id: q114
+  title: Median inter-arrival gap by session for a monitored peer ASN (rolling 6 hours)
+  class: w3_stateful
+  workload_class: w3_stateful
+  operational_use: Session timing/anomaly monitoring
+  profile_scope: peer_asn
+  slot: 5
+  range_ms: 21600000
+  cadence_ms: 900000
+  latency_slo_ms: 1000
+  accuracy: approx_topk
+  retention_ms: 22500000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+    order: asc
+    maximum_absolute_score_error: 1.0
+    ip_columns:
+    - 0
+  source_query: workloads/paper/sources/w3_authoritative_queries.json#q114
+  sql: SELECT peer_ip, quantile(0.5)(gap) AS median_gap_seconds FROM (   SELECT peer_ip, timestamp,          dateDiff('second',
+    lagInFrame(timestamp) OVER (PARTITION BY peer_ip ORDER BY timestamp), timestamp) AS gap   FROM bgp.bgp_updates   WHERE
+    collector = 'rrc00'     AND timestamp >= '2024-01-07 00:00:00' AND timestamp < '2024-01-08 00:00:00' ) WHERE
+    timestamp >= '2024-01-07 00:00:00' AND timestamp < '2024-01-08 00:00:00'   AND gap > 0 GROUP BY peer_ip ORDER
+    BY median_gap_seconds LIMIT 30
+- id: q128
+  title: Withdrawal-to-announcement ratio by session for a monitored peer ASN (rolling 1 hour)
+  class: w3_stateful
+  workload_class: w3_stateful
+  operational_use: Session withdrawal-risk ranking
+  profile_scope: peer_asn
+  slot: 6
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact_topk
+    key_columns:
+    - 0
+    score_column: 3
+    ip_columns:
+    - 0
+  source_query: workloads/paper/sources/w3_authoritative_queries.json#q128
+  sql: SELECT peer_ip,        countIf(operation = 'W') AS withdrawals,        countIf(operation = 'A') AS announcements,        countIf(operation
+    = 'W') / greatest(countIf(operation = 'A'), 1) AS ratio FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND
+    timestamp >= '2024-01-15 00:00:00' AND timestamp < '2024-01-16 00:00:00' GROUP BY peer_ip HAVING announcements
+    + withdrawals > 20 ORDER BY ratio DESC LIMIT 20
+- id: q129
+  title: Communities used by top origins from a monitored peer ASN (rolling 6 hours)
+  class: w3_stateful
+  workload_class: w3_stateful
+  operational_use: Origin/community correlation
+  profile_scope: peer_asn_all_scans
+  slot: 7
+  range_ms: 21600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 21900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w3_authoritative_queries.json#q129
+  sql: SELECT splitByChar(' ', as_path)[-1] AS origin_as, communities, count(*) AS cnt FROM bgp.bgp_updates WHERE
+    collector = 'rrc00'   AND operation = 'A'   AND communities != ''   AND timestamp >= '2024-01-10 00:00:00' AND
+    timestamp < '2024-01-11 00:00:00'   AND splitByChar(' ', as_path)[-1] IN (     SELECT splitByChar(' ', as_path)[-1]
+    FROM bgp.bgp_updates     WHERE collector = 'rrc00' AND operation = 'A'       AND timestamp >= '2024-01-10 00:00:00'
+    AND timestamp < '2024-01-11 00:00:00'     GROUP BY splitByChar(' ', as_path)[-1] ORDER BY count(*) DESC LIMIT
+    5   ) GROUP BY origin_as, communities ORDER BY origin_as, cnt DESC
+- id: q133
+  title: Weekly MOAS-prefix histogram from a monitored peer ASN (rolling 1 hour)
+  class: w3_stateful
+  workload_class: w3_stateful
+  operational_use: MOAS activity tracking
+  profile_scope: peer_asn
+  slot: 8
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+    timestamp_columns:
+    - 0
+  source_query: workloads/paper/sources/w3_authoritative_queries.json#q133
+  sql: SELECT week_start, count(*) AS moas_prefix_count FROM (   SELECT toStartOfWeek(timestamp) AS week_start,
+    prefix, uniqExact(splitByChar(' ', as_path)[-1]) AS origins   FROM bgp.bgp_updates   WHERE collector = 'rrc00'     AND
+    operation = 'A'     AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-02-01 00:00:00'   GROUP BY
+    week_start, prefix   HAVING origins > 1 ) GROUP BY week_start ORDER BY week_start
+- id: q139
+  title: Latest route operation for a monitored prefix (rolling 1 hour)
+  class: w3_stateful
+  workload_class: w3_stateful
+  operational_use: Latest route-state snapshot
+  profile_scope: prefix
+  slot: 9
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: arg_extremum
+    timestamp_columns:
+    - 2
+  source_query: workloads/paper/sources/w3_authoritative_queries.json#q139
+  sql: SELECT prefix, argMax(operation, timestamp) AS last_operation, max(timestamp) AS last_seen FROM bgp.bgp_updates
+    WHERE collector = 'rrc00'   AND timestamp >= '2024-01-05 00:00:00' AND timestamp < '2024-01-06 00:00:00' GROUP
+    BY prefix LIMIT 200
+- id: q156
+  title: Peer share for a monitored prefix (rolling 1 hour)
+  class: w3_stateful
+  workload_class: w3_stateful
+  operational_use: Prefix visibility share by peer
+  profile_scope: prefix
+  slot: 10
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact_topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w3_authoritative_queries.json#q156
+  sql: SELECT peer_asn, count(*) AS cnt, round(count(*) * 100.0 / sum(count(*)) OVER (), 2) AS pct_of_day FROM bgp.bgp_updates
+    WHERE collector = 'rrc00'   AND timestamp >= '2024-01-06 00:00:00' AND timestamp < '2024-01-07 00:00:00' GROUP
+    BY peer_asn ORDER BY cnt DESC LIMIT 5
+- id: q188
+  title: Hourly top prefixes from a monitored peer ASN (rolling 1 hour)
+  class: w3_stateful
+  workload_class: w3_stateful
+  operational_use: Per-hour churn ranking
+  profile_scope: peer_asn
+  slot: 11
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact_topk
+    partition_columns:
+    - 0
+    key_columns:
+    - 1
+    score_column: 2
+    ignore_columns:
+    - 3
+    timestamp_columns:
+    - 0
+  source_query: workloads/paper/sources/w3_authoritative_queries.json#q188
+  sql: SELECT hour, prefix, cnt, rnk FROM (   SELECT toStartOfHour(timestamp) AS hour, prefix, count(*) AS cnt,          row_number()
+    OVER (PARTITION BY toStartOfHour(timestamp) ORDER BY count(*) DESC) AS rnk   FROM bgp.bgp_updates   WHERE collector
+    = 'rrc00'     AND timestamp >= '2024-01-11 00:00:00' AND timestamp < '2024-01-12 00:00:00'   GROUP BY hour,
+    prefix ) WHERE rnk <= 5 ORDER BY hour, rnk
+- id: q191
+  title: Cumulative peer contribution for a monitored prefix (rolling 1 hour)
+  class: w3_stateful
+  workload_class: w3_stateful
+  operational_use: Cumulative peer contribution
+  profile_scope: prefix
+  slot: 12
+  range_ms: 3600000
+  cadence_ms: 60000
+  latency_slo_ms: 500
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact_topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w3_authoritative_queries.json#q191
+  sql: SELECT peer_asn, cnt, sum(cnt) OVER (ORDER BY cnt DESC) AS running_total FROM (   SELECT peer_asn, count(*)
+    AS cnt   FROM bgp.bgp_updates   WHERE collector = 'rrc00'     AND timestamp >= '2024-01-01 00:00:00' AND timestamp
+    < '2024-02-01 00:00:00'   GROUP BY peer_asn ) ORDER BY cnt DESC LIMIT 40

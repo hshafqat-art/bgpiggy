@@ -1,0 +1,196 @@
+name: bgp_main_w4_mixed_v1
+version: 1
+collector: rrc00
+trace:
+  source: RIPE RIS updates
+  start: '2024-01-02 00:00:00'
+  publish_interval_ms: 300000
+  warmup_hours: 0
+  measurement_hours: 6
+supported_rollups_ms:
+- 60000
+- 300000
+- 900000
+- 3600000
+- 21600000
+- 86400000
+evaluation:
+  continuous_ingest: true
+  execute_at_declared_cadence: true
+  dashboard_copies: 4
+  resource_profiles: 4
+  max_panes_per_query: 32
+queries:
+- id: q001
+  title: Total update volume in the rolling hour
+  class: traffic_overview
+  operational_use: Update-volume dashboard tile
+  range_ms: 3600000
+  cadence_ms: 60000
+  latency_slo_ms: 500
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  source_query: workloads/paper/sources/w4_mixed_query_pool.yaml#q001
+  sql: "SELECT count(*) AS total_updates\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND timestamp >= '2024-01-05\
+    \ 00:00:00' AND timestamp < '2024-01-06 00:00:00';"
+- id: q003
+  title: Hourly update volume across the rolling 6-hour window
+  class: traffic_overview
+  operational_use: Update-rate time series
+  range_ms: 21600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: exact
+  retention_ms: 21900000
+  max_panes_per_query: 32
+  source_query: workloads/paper/sources/w4_mixed_query_pool.yaml#q003
+  sql: "SELECT toStartOfHour(timestamp) AS hour, count(*) AS cnt\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n\
+    \  AND timestamp >= '2024-01-05 00:00:00' AND timestamp < '2024-01-06 00:00:00'\nGROUP BY hour\nORDER BY hour;"
+- id: q007
+  title: Top 20 most-updated prefixes (1 hour)
+  class: operational_ranking
+  operational_use: Most-changed prefixes
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  source_query: workloads/paper/sources/w4_mixed_query_pool.yaml#q007
+  sql: "SELECT prefix, count(*) AS updates\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND timestamp >=\
+    \ '2024-01-05 09:00:00' AND timestamp < '2024-01-05 10:00:00'\nGROUP BY prefix\nORDER BY updates DESC\nLIMIT\
+    \ 20;"
+- id: q009
+  title: Top origin ASNs by announcement count (1 hour)
+  class: operational_ranking
+  operational_use: Most-active origin ASNs
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  source_query: workloads/paper/sources/w4_mixed_query_pool.yaml#q009
+  sql: "SELECT splitByChar(' ', as_path)[-1] AS origin_as, count(*) AS announcements\nFROM bgp.bgp_updates\nWHERE\
+    \ collector = 'rrc00'\n  AND operation = 'A'\n  AND timestamp >= '2024-01-05 00:00:00' AND timestamp < '2024-01-06\
+    \ 00:00:00'\nGROUP BY origin_as\nORDER BY announcements DESC\nLIMIT 20;"
+- id: q013
+  title: Average AS path length in the rolling 6-hour window
+  class: path_health
+  operational_use: AS-path length trend
+  range_ms: 21600000
+  cadence_ms: 900000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 22500000
+  max_panes_per_query: 32
+  source_query: workloads/paper/sources/w4_mixed_query_pool.yaml#q013
+  sql: "SELECT toDate(timestamp) AS day,\n       avg(length(splitByChar(' ', as_path))) AS avg_path_len\nFROM bgp.bgp_updates\n\
+    WHERE collector = 'rrc00'\n  AND operation = 'A'\n  AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-01-08\
+    \ 00:00:00'\nGROUP BY day\nORDER BY day;"
+- id: q018
+  title: Prefixes originated by AS15169 (Google) in the rolling hour
+  class: neighbor_monitoring
+  operational_use: Prefixes advertised by a monitored origin
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact_set
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  source_query: workloads/paper/sources/w4_mixed_query_pool.yaml#q018
+  sql: "SELECT DISTINCT prefix\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND operation = 'A'\n  AND match(as_path,\
+    \ '(^| )15169$')\n  AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-01-08 00:00:00'\nORDER BY prefix\n\
+    LIMIT 200;"
+- id: q022
+  title: Prefixes with more than one distinct origin ASN in the rolling 6-hour window
+  class: routing_security
+  operational_use: Potential MOAS visibility
+  range_ms: 21600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact_set
+  retention_ms: 21900000
+  max_panes_per_query: 32
+  source_query: workloads/paper/sources/w4_mixed_query_pool.yaml#q022
+  sql: "SELECT prefix, uniqExact(splitByChar(' ', as_path)[-1]) AS distinct_origins\nFROM bgp.bgp_updates\nWHERE\
+    \ collector = 'rrc00'\n  AND operation = 'A'\n  AND timestamp >= '2024-01-05 00:00:00' AND timestamp < '2024-01-06\
+    \ 00:00:00'\nGROUP BY prefix\nHAVING distinct_origins > 1\nORDER BY distinct_origins DESC\nLIMIT 50;"
+- id: q026
+  title: 'Route flapping detection: prefixes with high update churn in the rolling hour'
+  class: route_stability
+  operational_use: Prefix churn and flap ranking
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  source_query: workloads/paper/sources/w4_mixed_query_pool.yaml#q026
+  sql: "SELECT prefix, count(*) AS total_events,\n       countIf(operation = 'A') AS announcements,\n       countIf(operation\
+    \ = 'W') AS withdrawals\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND timestamp >= '2024-01-05 00:00:00'\
+    \ AND timestamp < '2024-01-06 00:00:00'\nGROUP BY prefix\nHAVING withdrawals > 5 AND announcements > 5\nORDER\
+    \ BY total_events DESC\nLIMIT 30;"
+- id: q039
+  title: Top next-hop addresses by announcement count (1 hour)
+  class: path_health
+  operational_use: Most-used next hops
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  source_query: workloads/paper/sources/w4_mixed_query_pool.yaml#q039
+  sql: "SELECT next_hop, count(*) AS cnt\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND operation = 'A'\n\
+    \  AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-01-08 00:00:00'\nGROUP BY next_hop\nORDER BY\
+    \ cnt DESC\nLIMIT 25;"
+- id: q063
+  title: Top prefixes announced then withdrawn within the same hour
+  class: route_stability
+  operational_use: Prefixes announced and withdrawn
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  source_query: workloads/paper/sources/w4_mixed_query_pool.yaml#q063
+  sql: "SELECT prefix,\n       count(*) AS total_events,\n       countIf(operation = 'A') AS ann_cnt,\n       countIf(operation = 'W') AS with_cnt\n\
+    FROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND timestamp >= '2024-01-05 09:00:00' AND timestamp < '2024-01-05\
+    \ 10:00:00'\nGROUP BY prefix\nHAVING ann_cnt > 0 AND with_cnt > 0\nORDER BY total_events DESC\nLIMIT\
+    \ 30;"
+- id: q121
+  title: Distinct next-hop count for a specific origin AS (1 hour)
+  class: neighbor_monitoring
+  operational_use: Next hops observed for a monitored ASN
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact_set
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  source_query: workloads/paper/sources/w4_mixed_query_pool.yaml#q121
+  sql: "SELECT uniqExact(next_hop) AS distinct_next_hops\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND\
+    \ match(as_path, '(^| )15169$')\n  AND operation = 'A'\n  AND timestamp >= '2024-01-01 00:00:00' AND timestamp\
+    \ < '2024-01-08 00:00:00';"
+- id: q139
+  title: Prefix reachability status snapshot (argMax) at the end of the rolling hour
+  class: prefix_visibility
+  operational_use: Current status of monitored prefixes
+  range_ms: 3600000
+  cadence_ms: 60000
+  latency_slo_ms: 500
+  accuracy: exact_latest
+  # MRT timestamps have one-second resolution. If A and W share the maximum
+  # timestamp, SQL argMax(operation, timestamp) permits either operation;
+  # correctness therefore requires an exact prefix and exact latest timestamp
+  # while accepting either valid operation at that tied maximum.
+  arg_extremum_tie_policy: any_valid_arg_at_extremal_timestamp
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  source_query: workloads/paper/sources/w4_mixed_query_pool.yaml#q139
+  sql: "SELECT prefix, argMax(operation, timestamp) AS last_operation, max(timestamp) AS last_seen\nFROM bgp.bgp_updates\n\
+    WHERE collector = 'rrc00'\n  AND timestamp >= '2024-01-05 00:00:00' AND timestamp < '2024-01-06 00:00:00'\n\
+    GROUP BY prefix\nORDER BY prefix ASC\nLIMIT 200;"

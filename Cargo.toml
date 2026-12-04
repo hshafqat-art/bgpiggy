@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = [
+    "asap-common/dependencies/rs/promql_utilities",
+    "asap-common/dependencies/rs/sql_utilities",
+    "asap-common/dependencies/rs/elastic_dsl_utilities",
+    "asap-common/dependencies/rs/asap_types",
+    "asap-common/dependencies/rs/datafusion_summary_library",
+    "asap-common/tests/compare_matched_tokens/rust_tests",
+    "asap-common/tests/compare_patterns",
+    "asap-query-engine",
+    "asap-planner-rs",
+    "bgp-enrichment",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.5.0"
+
+[workspace.dependencies]
+# Shared external deps (used by 2+ crates)
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+thiserror = "1.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4.0", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+promql-parser = "0.5.0"
+tokio = { version = "1.0", features = ["full"] }
+
+# Internal crates
+promql_utilities = { path = "asap-common/dependencies/rs/promql_utilities" }
+sql_utilities = { path = "asap-common/dependencies/rs/sql_utilities" }
+asap_types = { path = "asap-common/dependencies/rs/asap_types" }
+datafusion_summary_library = { path = "asap-common/dependencies/rs/datafusion_summary_library" }
+elastic_dsl_utilities = { path = "asap-common/dependencies/rs/elastic_dsl_utilities" }
+asap_planner = { path = "asap-planner-rs" }
+bgp_enrichment = { path = "bgp-enrichment" }
+# Pin past crates.io 0.2.2 to pick up the CMS estimate i32::MAX clamp fix
+# (ProjectASAP/asap_sketchlib#76). Revert to a published version once released.
+asap_sketchlib = { git = "https://github.com/ProjectASAP/asap_sketchlib", rev = "94d76f6b772a33e82991ac284355800053ad30bf" }
+indexmap = { version = "2.0", features = ["serde"] }
+
+[profile.release]
+debug = 1  # line table + symbol names for flamegraph; no effect on codegen or runtime perf
+strip = "none"

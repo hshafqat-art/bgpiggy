@@ -1,0 +1,47 @@
+# Rust and Python build output
+target/
+**/target/
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Local BGPronto runs
+bgpronto-output/
+bgpronto-run/
+bgpronto-example-run/
+experiment_outputs/
+results/
+output/
+tmp/
+store/
+preprocessed_configs/
+metadata/
+
+# BGP inputs can be very large and must remain local
+*.mrt
+*.mrt.gz
+updates.*.gz
+
+# Logs, process state, and local secrets
+*.log
+*.pid
+status
+uuid
+access
+.env
+.env.*
+*.pem
+*.key
+
+# Editor and operating-system files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~

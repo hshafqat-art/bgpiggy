@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "shape_count": 12,
+  "profile_count": 4,
+  "workloads": {
+    "w1_core": {
+      "path": "workloads/paper/frozen/w1_core_12shapes.yaml",
+      "query_ids": [
+        "q001",
+        "q003",
+        "q007",
+        "q010",
+        "q011",
+        "q026",
+        "q027",
+        "q034",
+        "q054",
+        "q029",
+        "q095",
+        "q002"
+      ]
+    },
+    "w2_stateless": {
+      "path": "workloads/paper/frozen/w2_stateless_12shapes.yaml",
+      "query_ids": [
+        "q009",
+        "q017",
+        "q019",
+        "q033",
+        "q035",
+        "q045",
+        "q047",
+        "q068",
+        "q096",
+        "q101",
+        "q115",
+        "q174"
+      ]
+    },
+    "w3_stateful": {
+      "path": "workloads/paper/frozen/w3_stateful_12shapes.yaml",
+      "query_ids": [
+        "q078",
+        "q083",
+        "q087",
+        "q113",
+        "q114",
+        "q128",
+        "q129",
+        "q133",
+        "q139",
+        "q156",
+        "q188",
+        "q191"
+      ]
+    },
+    "w4_mixed": {
+      "path": "workloads/paper/frozen/w4_mixed_12shapes.yaml",
+      "query_ids": [
+        "q001",
+        "q003",
+        "q007",
+        "q009",
+        "q013",
+        "q018",
+        "q022",
+        "q026",
+        "q039",
+        "q063",
+        "q121",
+        "q139"
+      ]
+    },
+    "w5_operational": {
+      "path": "workloads/paper/frozen/w5_operational_12shapes.yaml",
+      "query_ids": [
+        "q501",
+        "q502",
+        "q503",
+        "q504",
+        "q505",
+        "q506",
+        "q507",
+        "q508",
+        "q509",
+        "q510",
+        "q511",
+        "q512"
+      ]
+    }
+  }
+}

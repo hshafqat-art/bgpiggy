@@ -1,0 +1,364 @@
+name: bgp_main_w5_operational_v1
+version: 1
+collector: rrc00
+trace:
+  source: RIPE RIS updates
+  start: '2024-01-02 00:00:00'
+  publish_interval_ms: 300000
+  warmup_hours: 0
+  measurement_hours: 6
+supported_rollups_ms:
+- 60000
+- 300000
+- 900000
+- 3600000
+- 21600000
+- 86400000
+evaluation:
+  continuous_ingest: true
+  execute_at_declared_cadence: true
+  dashboard_copies: 4
+  resource_profiles: 4
+  max_panes_per_query: 32
+queries:
+- id: q501
+  title: Most-updated prefixes
+  class: w5_operational
+  workload_class: w5_operational
+  operational_use: Update-volume prefix leaderboard
+  profile_scope: peer_asn
+  slot: 1
+  range_ms: 3600000
+  cadence_ms: 60000
+  latency_slo_ms: 500
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w5_operational_queries.json#q501
+  sql: SELECT prefix, count(*) AS update_count FROM bgp.bgp_updates WHERE collector = 'rrc00' AND timestamp >= '2024-01-02
+    00:00:00' AND timestamp < '2024-01-02 01:00:00' GROUP BY prefix ORDER BY update_count DESC, prefix LIMIT 50
+  operational_sources:
+  - source: Cloudflare Radar BGP API
+    operation: top prefixes by BGP updates
+    url: https://developers.cloudflare.com/api/resources/radar/subresources/bgp/subresources/top/methods/prefixes/
+  - source: Potaroo BGP Instability Report
+    operation: 50 most active prefixes
+    url: https://www.potaroo.net/bgpupds/reports/bgpupd.html
+- id: q502
+  title: Prefixes with the most announcements
+  class: w5_operational
+  workload_class: w5_operational
+  operational_use: Announcement-volume prefix leaderboard
+  profile_scope: peer_asn
+  slot: 2
+  range_ms: 21600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: approx_topk
+  retention_ms: 21900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w5_operational_queries.json#q502
+  sql: SELECT prefix, count(*) AS announcement_count FROM bgp.bgp_updates WHERE collector = 'rrc00' AND operation
+    = 'A' AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-02 06:00:00' GROUP BY prefix ORDER BY
+    announcement_count DESC, prefix LIMIT 50
+  operational_sources:
+  - source: Cloudflare Radar BGP API
+    operation: top prefixes filtered to announcements
+    url: https://developers.cloudflare.com/api/resources/radar/subresources/bgp/subresources/top/methods/prefixes/
+  - source: Hurricane Electric BGP Toolkit
+    operation: announcement activity by prefix
+    url: https://bgp.he.net/report/netstats#_flap
+- id: q503
+  title: Prefixes with the most withdrawals
+  class: w5_operational
+  workload_class: w5_operational
+  operational_use: Withdrawal-volume prefix leaderboard
+  profile_scope: peer_asn
+  slot: 3
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w5_operational_queries.json#q503
+  sql: SELECT prefix, count(*) AS withdrawal_count FROM bgp.bgp_updates WHERE collector = 'rrc00' AND operation
+    = 'W' AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-02 01:00:00' GROUP BY prefix ORDER BY
+    withdrawal_count DESC, prefix LIMIT 50
+  operational_sources:
+  - source: Cloudflare Radar BGP API
+    operation: top prefixes filtered to withdrawals
+    url: https://developers.cloudflare.com/api/resources/radar/subresources/bgp/subresources/top/methods/prefixes/
+  - source: Hurricane Electric BGP Toolkit
+    operation: withdrawal activity by prefix
+    url: https://bgp.he.net/report/netstats#_flap
+- id: q504
+  title: Origin ASes with the most announcements
+  class: w5_operational
+  workload_class: w5_operational
+  operational_use: Origin-AS announcement leaderboard
+  profile_scope: peer_asn
+  slot: 4
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w5_operational_queries.json#q504
+  sql: SELECT splitByChar(' ', as_path)[-1] AS origin_asn, count(*) AS announcement_count, uniqExact(prefix) AS
+    distinct_prefixes FROM bgp.bgp_updates WHERE collector = 'rrc00' AND operation = 'A' AND as_path != '' AND timestamp
+    >= '2024-01-02 00:00:00' AND timestamp < '2024-01-02 01:00:00' GROUP BY origin_asn ORDER BY announcement_count
+    DESC, origin_asn LIMIT 50
+  operational_sources:
+  - source: Cloudflare Radar BGP API
+    operation: top ASes by BGP updates
+    url: https://developers.cloudflare.com/api/typescript/resources/radar/subresources/bgp/
+  - source: Potaroo BGP Instability Report
+    operation: 50 most active ASes
+    url: https://www.potaroo.net/bgpupds/reports/bgpupd.html
+- id: q505
+  title: Origin ASes announcing the most distinct prefixes
+  class: w5_operational
+  workload_class: w5_operational
+  operational_use: Origin-AS prefix-diversity leaderboard
+  profile_scope: peer_asn
+  slot: 5
+  range_ms: 21600000
+  cadence_ms: 900000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 22500000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact_topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w5_operational_queries.json#q505
+  sql: SELECT splitByChar(' ', as_path)[-1] AS origin_asn, uniqExact(prefix) AS distinct_prefixes, count(*) AS announcement_count
+    FROM bgp.bgp_updates WHERE collector = 'rrc00' AND operation = 'A' AND as_path != '' AND timestamp >= '2024-01-02
+    00:00:00' AND timestamp < '2024-01-02 06:00:00' GROUP BY origin_asn ORDER BY distinct_prefixes DESC, announcement_count
+    DESC, origin_asn LIMIT 50
+  operational_sources:
+  - source: Potaroo BGP Instability Report
+    operation: active-AS prefix counts
+    url: https://www.potaroo.net/bgpupds/reports/bgpupd.html
+- id: q506
+  title: Origin ASes with the most announcements per prefix
+  class: w5_operational
+  workload_class: w5_operational
+  operational_use: Updates-per-prefix AS leaderboard
+  profile_scope: peer_asn
+  slot: 6
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact_topk
+    key_columns:
+    - 0
+    score_column: 3
+  source_query: workloads/paper/sources/w5_operational_queries.json#q506
+  sql: SELECT splitByChar(' ', as_path)[-1] AS origin_asn, count(*) AS announcement_count, uniqExact(prefix) AS
+    distinct_prefixes, round(count(*) / greatest(uniqExact(prefix), 1), 2) AS announcements_per_prefix FROM bgp.bgp_updates
+    WHERE collector = 'rrc00' AND operation = 'A' AND as_path != '' AND timestamp >= '2024-01-02 00:00:00' AND timestamp
+    < '2024-01-02 01:00:00' GROUP BY origin_asn ORDER BY announcements_per_prefix DESC, announcement_count DESC,
+    origin_asn LIMIT 50
+  operational_sources:
+  - source: Potaroo BGP Instability Report
+    operation: AS ranking by updates per prefix
+    url: https://www.potaroo.net/bgpupds/reports/bgpupd.html
+- id: q507
+  title: Prefix announcement and withdrawal activity
+  class: w5_operational
+  workload_class: w5_operational
+  operational_use: Combined prefix-activity leaderboard
+  profile_scope: peer_asn
+  slot: 7
+  range_ms: 21600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: approx_topk
+  retention_ms: 21900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 3
+  source_query: workloads/paper/sources/w5_operational_queries.json#q507
+  sql: SELECT prefix, countIf(operation = 'A') AS announcements, countIf(operation = 'W') AS withdrawals, count(*)
+    AS total_updates FROM bgp.bgp_updates WHERE collector = 'rrc00' AND timestamp >= '2024-01-02 00:00:00' AND timestamp
+    < '2024-01-02 06:00:00' GROUP BY prefix ORDER BY total_updates DESC, prefix LIMIT 50
+  operational_sources:
+  - source: Hurricane Electric BGP Toolkit
+    operation: announcement and withdrawal activity by prefix
+    url: https://bgp.he.net/report/netstats#_flap
+- id: q508
+  title: Peer sessions sending the most announcements
+  class: w5_operational
+  workload_class: w5_operational
+  operational_use: Announcement-heavy peer-session leaderboard
+  profile_scope: peer_asn
+  slot: 8
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    - 1
+    - 2
+    score_column: 3
+    ip_columns:
+    - 1
+  source_query: workloads/paper/sources/w5_operational_queries.json#q508
+  sql: SELECT collector, peer_ip, peer_asn, count(*) AS announcement_count, uniqExact(prefix) AS affected_prefixes
+    FROM bgp.bgp_updates WHERE collector = 'rrc00' AND operation = 'A' AND timestamp >= '2024-01-02 00:00:00' AND
+    timestamp < '2024-01-02 01:00:00' GROUP BY collector, peer_ip, peer_asn ORDER BY announcement_count DESC, collector,
+    peer_ip LIMIT 50
+  operational_sources:
+  - source: Hurricane Electric BGP Toolkit
+    operation: announcement activity by peer IP
+    url: https://bgp.he.net/report/netstats#_flap
+- id: q509
+  title: Peer sessions sending the most withdrawals
+  class: w5_operational
+  workload_class: w5_operational
+  operational_use: Withdrawal-heavy peer-session leaderboard
+  profile_scope: peer_asn
+  slot: 9
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    - 1
+    - 2
+    score_column: 3
+    ip_columns:
+    - 1
+  source_query: workloads/paper/sources/w5_operational_queries.json#q509
+  sql: SELECT collector, peer_ip, peer_asn, count(*) AS withdrawal_count, uniqExact(prefix) AS affected_prefixes
+    FROM bgp.bgp_updates WHERE collector = 'rrc00' AND operation = 'W' AND timestamp >= '2024-01-02 00:00:00' AND
+    timestamp < '2024-01-02 01:00:00' GROUP BY collector, peer_ip, peer_asn ORDER BY withdrawal_count DESC, collector,
+    peer_ip LIMIT 50
+  operational_sources:
+  - source: Hurricane Electric BGP Toolkit
+    operation: withdrawal activity by peer IP and ASN
+    url: https://bgp.he.net/report/netstats#_flap
+- id: q510
+  title: Prefixes with the most announcement/withdrawal transitions
+  class: w5_operational
+  workload_class: w5_operational
+  operational_use: Announcement/withdrawal flap leaderboard
+  profile_scope: peer_asn
+  slot: 10
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact_topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w5_operational_queries.json#q510
+  sql: SELECT prefix, countIf(previous_operation != '' AND previous_operation != operation) AS flap_count FROM (SELECT
+    timestamp, peer_ip, prefix, operation, lagInFrame(operation) OVER (PARTITION BY peer_ip, prefix ORDER BY timestamp,
+    operation) AS previous_operation FROM bgp.bgp_updates WHERE collector = 'rrc00' AND timestamp >= '2024-01-02
+    00:00:00' AND timestamp < '2024-01-02 01:00:00') GROUP BY prefix ORDER BY flap_count DESC, prefix LIMIT 50
+  operational_sources:
+  - source: Hurricane Electric BGP Toolkit
+    operation: flapping prefixes
+    url: https://bgp.he.net/report/netstats#_flap
+- id: q511
+  title: AS-path length distribution
+  class: w5_operational
+  workload_class: w5_operational
+  operational_use: AS-path length histogram
+  profile_scope: peer_asn
+  slot: 11
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w5_operational_queries.json#q511
+  sql: SELECT length(splitByChar(' ', as_path)) AS path_length, count(*) AS announcement_count, uniqExact(prefix)
+    AS distinct_prefixes FROM bgp.bgp_updates WHERE collector = 'rrc00' AND operation = 'A' AND as_path != '' AND
+    timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-02 01:00:00' GROUP BY path_length ORDER BY path_length
+  operational_sources:
+  - source: Hurricane Electric BGP Toolkit
+    operation: AS path lengths
+    url: https://bgp.he.net/report/netstats#_flap
+- id: q512
+  title: Announcement and withdrawal activity over time
+  class: w5_operational
+  workload_class: w5_operational
+  operational_use: Update-volume time series
+  profile_scope: peer_asn
+  slot: 12
+  range_ms: 3600000
+  cadence_ms: 60000
+  latency_slo_ms: 500
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+    timestamp_columns:
+    - 0
+    drop_zero_score_rows: true
+    zero_score_columns:
+    - 1
+    - 2
+  source_query: workloads/paper/sources/w5_operational_queries.json#q512
+  sql: SELECT toStartOfMinute(timestamp) AS bucket, countIf(operation = 'A') AS announcements, countIf(operation
+    = 'W') AS withdrawals FROM bgp.bgp_updates WHERE collector = 'rrc00' AND timestamp >= '2024-01-02 00:00:00'
+    AND timestamp < '2024-01-02 01:00:00' GROUP BY bucket ORDER BY bucket
+  operational_sources:
+  - source: Cloudflare Radar BGP API
+    operation: BGP update time series
+    url: https://developers.cloudflare.com/api/typescript/resources/radar/subresources/bgp/
+  - source: Potaroo BGP Instability Report
+    operation: hourly update and withdrawal profiles
+    url: https://www.potaroo.net/bgpupds/reports/bgpupd.html

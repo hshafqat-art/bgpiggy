@@ -1,0 +1,2243 @@
+use crate::data_model::{AggregateCore, AggregationType, KeyByLabelValues, Measurement};
+use crate::precompute_operators::{
+    CountMinSketchAccumulator, CountMinSketchWithHeapAccumulator, DatasketchesKLLAccumulator,
+    DeltaSetAggregatorAccumulator, HllAccumulator, HydraKllSketchAccumulator, IncreaseAccumulator,
+    MinMaxAccumulator, MultipleArgAccumulator, MultipleIncreaseAccumulator,
+    MultipleMinMaxAccumulator, MultipleSumAccumulator, OrderedTransitionAccumulator,
+    OrderedTransitionEndpoint, SetAggregatorAccumulator, SumAccumulator, DEFAULT_HLL_PRECISION,
+};
+use asap_types::aggregation_config::AggregationConfig;
+use std::collections::HashMap;
+
+/// Generate the boilerplate `AccumulatorUpdater` extraction methods
+/// (`take_accumulator`/`snapshot_accumulator` clone, `into_accumulator` moves)
+/// for updaters whose inner `acc` field implements `Clone + AggregateCore`.
+/// Not applicable to `IncreaseAccumulatorUpdater` (its `acc` is `Option<_>`
+/// with non-trivial `None` handling).
+macro_rules! impl_accumulator_methods {
+    ($acc_field:ident) => {
+        fn take_accumulator(&mut self) -> Box<dyn AggregateCore> {
+            let result = Box::new(self.$acc_field.clone());
+            self.reset();
+            result
+        }
+
+        fn snapshot_accumulator(&self) -> Box<dyn AggregateCore> {
+            Box::new(self.$acc_field.clone())
+        }
+
+        fn into_accumulator(self: Box<Self>) -> Box<dyn AggregateCore> {
+            // Consume the updater and MOVE the accumulator out — no clone.
+            // Avoids the expensive `Clone` (a full msgpack serialize/deserialize
+            // round-trip for sketch accumulators) when a pane is evicted at
+            // window close.
+            let this = *self;
+            Box::new(this.$acc_field)
+        }
+    };
+}
+
+/// Trait for feeding samples into accumulators in the precompute engine.
+///
+/// This provides a uniform interface over all accumulator types so that the
+/// worker loop doesn't need to know which concrete type it's dealing with.
+pub trait AccumulatorUpdater: Send {
+    /// Feed a single (value, timestamp_ms) pair — for SingleSubpopulation types.
+    fn update_single(&mut self, value: f64, timestamp_ms: i64);
+
+    /// Feed a keyed (key, value, timestamp_ms) triple — for MultipleSubpopulation types.
+    fn update_keyed(&mut self, key: &KeyByLabelValues, value: f64, timestamp_ms: i64);
+
+    /// Feed a batch of keyed observations that share one key and pane.
+    ///
+    /// `total_value` is the sum of the individual values and `event_count` is
+    /// the number of observations represented by the batch. Only additive
+    /// keyed accumulators support this operation; the worker guards calls with
+    /// an explicit representation allow-list. Keeping the default fail-fast
+    /// prevents a future non-additive accumulator from silently receiving a
+    /// lossy batch.
+    fn update_keyed_batch(
+        &mut self,
+        key: &KeyByLabelValues,
+        total_value: f64,
+        event_count: usize,
+        timestamp_ms: i64,
+    ) {
+        let _ = (key, total_value, event_count, timestamp_ms);
+        panic!("update_keyed_batch is unsupported for this accumulator")
+    }
+
+    /// Same as `update_single`, plus an optional string payload - `Some`
+    /// only for an argMax/argMin derived stream (see
+    /// `DecodedSample::arg_value`). Default ignores it and delegates to
+    /// `update_single`, so every existing updater keeps its exact current
+    /// behavior with no changes; only `MultipleArgAccumulatorUpdater`
+    /// overrides this (via `update_keyed_with_arg` - argMax/argMin is
+    /// always keyed in practice, see `MultipleArg`'s own doc comment).
+    fn update_single_with_arg(&mut self, value: f64, timestamp_ms: i64, arg_value: Option<&str>) {
+        let _ = arg_value;
+        self.update_single(value, timestamp_ms);
+    }
+
+    /// Same as `update_keyed`, plus an optional string payload - see
+    /// `update_single_with_arg`.
+    fn update_keyed_with_arg(
+        &mut self,
+        key: &KeyByLabelValues,
+        value: f64,
+        timestamp_ms: i64,
+        arg_value: Option<&str>,
+    ) {
+        let _ = arg_value;
+        self.update_keyed(key, value, timestamp_ms);
+    }
+
+    /// Extract the final accumulator as a boxed `AggregateCore`.
+    fn take_accumulator(&mut self) -> Box<dyn AggregateCore>;
+
+    /// Non-destructive read of the current accumulator state (clone without reset).
+    /// Used by pane-based sliding windows to read shared panes.
+    fn snapshot_accumulator(&self) -> Box<dyn AggregateCore>;
+
+    /// Consume the updater and return its accumulator BY MOVE, avoiding the
+    /// `Clone` that `take_accumulator`/`snapshot_accumulator` pay (for sketch
+    /// accumulators that clone is a full msgpack serialize/deserialize
+    /// round-trip). Used by `merge_panes_for_window` when a pane is evicted at
+    /// window close. Default falls back to a clone for updaters that can't
+    /// cheaply move their inner accumulator out.
+    fn into_accumulator(self: Box<Self>) -> Box<dyn AggregateCore> {
+        self.snapshot_accumulator()
+    }
+
+    /// Reset internal state for reuse (avoids re-allocation).
+    fn reset(&mut self);
+
+    /// Whether this updater is keyed (MultipleSubpopulation).
+    fn is_keyed(&self) -> bool;
+
+    /// Estimated memory usage in bytes.
+    fn memory_usage_bytes(&self) -> usize;
+}
+
+// ---------------------------------------------------------------------------
+// SumAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+pub struct SumAccumulatorUpdater {
+    acc: SumAccumulator,
+}
+
+impl SumAccumulatorUpdater {
+    pub fn new() -> Self {
+        Self {
+            acc: SumAccumulator::new(),
+        }
+    }
+}
+
+impl Default for SumAccumulatorUpdater {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AccumulatorUpdater for SumAccumulatorUpdater {
+    fn update_single(&mut self, value: f64, _timestamp_ms: i64) {
+        self.acc.update(value);
+    }
+
+    fn update_keyed(&mut self, _key: &KeyByLabelValues, value: f64, timestamp_ms: i64) {
+        self.update_single(value, timestamp_ms);
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc = SumAccumulator::new();
+    }
+
+    fn is_keyed(&self) -> bool {
+        false
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        std::mem::size_of::<SumAccumulator>()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MinMaxAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+pub struct MinMaxAccumulatorUpdater {
+    acc: MinMaxAccumulator,
+    is_max: bool,
+}
+
+impl MinMaxAccumulatorUpdater {
+    pub fn new(is_max: bool) -> Self {
+        Self {
+            acc: if is_max {
+                MinMaxAccumulator::new_max()
+            } else {
+                MinMaxAccumulator::new_min()
+            },
+            is_max,
+        }
+    }
+}
+
+impl AccumulatorUpdater for MinMaxAccumulatorUpdater {
+    fn update_single(&mut self, value: f64, _timestamp_ms: i64) {
+        self.acc.update(value);
+    }
+
+    fn update_keyed(&mut self, _key: &KeyByLabelValues, value: f64, timestamp_ms: i64) {
+        self.update_single(value, timestamp_ms);
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc = if self.is_max {
+            MinMaxAccumulator::new_max()
+        } else {
+            MinMaxAccumulator::new_min()
+        };
+    }
+
+    fn is_keyed(&self) -> bool {
+        false
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        std::mem::size_of::<MinMaxAccumulator>()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// IncreaseAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+pub struct IncreaseAccumulatorUpdater {
+    acc: Option<IncreaseAccumulator>,
+}
+
+impl IncreaseAccumulatorUpdater {
+    pub fn new() -> Self {
+        Self { acc: None }
+    }
+}
+
+impl Default for IncreaseAccumulatorUpdater {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AccumulatorUpdater for IncreaseAccumulatorUpdater {
+    fn update_single(&mut self, value: f64, timestamp_ms: i64) {
+        let measurement = Measurement::new(value);
+        match &mut self.acc {
+            Some(acc) => acc.update(measurement, timestamp_ms),
+            None => {
+                self.acc = Some(IncreaseAccumulator::new(
+                    measurement.clone(),
+                    timestamp_ms,
+                    measurement,
+                    timestamp_ms,
+                ));
+            }
+        }
+    }
+
+    fn update_keyed(&mut self, _key: &KeyByLabelValues, value: f64, timestamp_ms: i64) {
+        self.update_single(value, timestamp_ms);
+    }
+
+    // Hand-written: acc is Option<_> with non-trivial None handling.
+    fn take_accumulator(&mut self) -> Box<dyn AggregateCore> {
+        let acc = self.acc.take().unwrap_or_else(|| {
+            IncreaseAccumulator::new(Measurement::new(0.0), 0, Measurement::new(0.0), 0)
+        });
+        let result = Box::new(acc);
+        self.reset();
+        result
+    }
+
+    fn snapshot_accumulator(&self) -> Box<dyn AggregateCore> {
+        match &self.acc {
+            Some(acc) => Box::new(acc.clone()),
+            None => Box::new(IncreaseAccumulator::new(
+                Measurement::new(0.0),
+                0,
+                Measurement::new(0.0),
+                0,
+            )),
+        }
+    }
+
+    // Hand-written: consume the updater and MOVE the accumulator out (no clone),
+    // mirroring `take_accumulator`'s `Option::take`. Overriding the default
+    // (which clones via `snapshot_accumulator`) keeps this type consistent with
+    // the macro-generated updaters at window close.
+    fn into_accumulator(self: Box<Self>) -> Box<dyn AggregateCore> {
+        let this = *self;
+        Box::new(this.acc.unwrap_or_else(|| {
+            IncreaseAccumulator::new(Measurement::new(0.0), 0, Measurement::new(0.0), 0)
+        }))
+    }
+
+    fn reset(&mut self) {
+        self.acc = None;
+    }
+
+    fn is_keyed(&self) -> bool {
+        false
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        std::mem::size_of::<Option<IncreaseAccumulator>>()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// KllAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+pub struct KllAccumulatorUpdater {
+    acc: DatasketchesKLLAccumulator,
+    k: u16,
+}
+
+impl KllAccumulatorUpdater {
+    pub fn new(k: u16) -> Self {
+        Self {
+            acc: DatasketchesKLLAccumulator::new(k),
+            k,
+        }
+    }
+}
+
+impl AccumulatorUpdater for KllAccumulatorUpdater {
+    fn update_single(&mut self, value: f64, _timestamp_ms: i64) {
+        self.acc.update(value);
+    }
+
+    fn update_keyed(&mut self, _key: &KeyByLabelValues, value: f64, timestamp_ms: i64) {
+        self.update_single(value, timestamp_ms);
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc = DatasketchesKLLAccumulator::new(self.k);
+    }
+
+    fn is_keyed(&self) -> bool {
+        false
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        // KLL sketch size is hard to estimate precisely; use a rough estimate
+        std::mem::size_of::<DatasketchesKLLAccumulator>() + 4096
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HllAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+/// Updater for `AggregationType::HLL`. Single-population per grouping key —
+/// behaves like `KllAccumulatorUpdater` from the worker's perspective: feed
+/// raw f64 values, ignore the key argument. Internally hashes each value's
+/// little-endian bytes into the wrapped HLL sketch.
+pub struct HllAccumulatorUpdater {
+    acc: HllAccumulator,
+    precision: u32,
+}
+
+impl HllAccumulatorUpdater {
+    pub fn new(precision: u32) -> Self {
+        Self {
+            acc: HllAccumulator::new(precision),
+            precision,
+        }
+    }
+}
+
+impl AccumulatorUpdater for HllAccumulatorUpdater {
+    fn update_single(&mut self, value: f64, _timestamp_ms: i64) {
+        self.acc.update(value);
+    }
+
+    fn update_keyed(&mut self, _key: &KeyByLabelValues, value: f64, timestamp_ms: i64) {
+        self.update_single(value, timestamp_ms);
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc = HllAccumulator::new(self.precision);
+    }
+
+    fn is_keyed(&self) -> bool {
+        false
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        // 1 byte per register; register count = 2^precision. Add a small fixed
+        // overhead for the HllSketch wrapper (variant, precision, HIP fields).
+        let registers = 1usize << self.precision;
+        std::mem::size_of::<HllAccumulator>() + registers
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MultipleSumAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+pub struct MultipleSumAccumulatorUpdater {
+    acc: MultipleSumAccumulator,
+}
+
+// ---------------------------------------------------------------------------
+// OrderedTransitionAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+/// Collects the rows in one physical pane. The state value is the final
+/// aggregated-label component; preceding components identify the lag
+/// partition that remains after the outer GROUP BY labels are removed.
+pub struct OrderedTransitionAccumulatorUpdater {
+    events: HashMap<KeyByLabelValues, Vec<OrderedTransitionEndpoint>>,
+    state_index: usize,
+}
+
+impl OrderedTransitionAccumulatorUpdater {
+    pub fn new(state_index: usize) -> Self {
+        Self {
+            events: HashMap::new(),
+            state_index,
+        }
+    }
+
+    fn materialize(&self) -> OrderedTransitionAccumulator {
+        OrderedTransitionAccumulator::from_events(self.events.clone())
+    }
+}
+
+impl Default for OrderedTransitionAccumulatorUpdater {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+impl AccumulatorUpdater for OrderedTransitionAccumulatorUpdater {
+    fn update_single(&mut self, _value: f64, _timestamp_ms: i64) {
+        debug_assert!(false, "ordered transitions require a partition/state key");
+    }
+
+    fn update_keyed(&mut self, key: &KeyByLabelValues, _value: f64, timestamp_ms: i64) {
+        let Some(state) = key.labels.get(self.state_index).cloned() else {
+            return;
+        };
+        let mut partition = key.labels.clone();
+        partition.remove(self.state_index);
+        self.events
+            .entry(KeyByLabelValues::new_with_labels(partition))
+            .or_default()
+            .push(OrderedTransitionEndpoint {
+                timestamp_ms,
+                state,
+            });
+    }
+
+    fn take_accumulator(&mut self) -> Box<dyn AggregateCore> {
+        let events = std::mem::take(&mut self.events);
+        Box::new(OrderedTransitionAccumulator::from_events(events))
+    }
+
+    fn snapshot_accumulator(&self) -> Box<dyn AggregateCore> {
+        Box::new(self.materialize())
+    }
+
+    fn into_accumulator(self: Box<Self>) -> Box<dyn AggregateCore> {
+        Box::new(OrderedTransitionAccumulator::from_events(self.events))
+    }
+
+    fn reset(&mut self) {
+        self.events.clear();
+    }
+
+    fn is_keyed(&self) -> bool {
+        true
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self
+                .events
+                .iter()
+                .map(|(key, events)| {
+                    key.labels.iter().map(String::capacity).sum::<usize>()
+                        + events
+                            .iter()
+                            .map(|event| {
+                                std::mem::size_of::<OrderedTransitionEndpoint>()
+                                    + event.state.capacity()
+                            })
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
+    }
+}
+
+impl MultipleSumAccumulatorUpdater {
+    pub fn new() -> Self {
+        Self {
+            acc: MultipleSumAccumulator::new(),
+        }
+    }
+}
+
+impl Default for MultipleSumAccumulatorUpdater {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AccumulatorUpdater for MultipleSumAccumulatorUpdater {
+    fn update_single(&mut self, _value: f64, _timestamp_ms: i64) {
+        debug_assert!(
+            false,
+            "update_single called on keyed updater; use update_keyed"
+        );
+    }
+
+    fn update_keyed(&mut self, key: &KeyByLabelValues, value: f64, _timestamp_ms: i64) {
+        self.acc.update(key.clone(), value);
+    }
+
+    fn update_keyed_batch(
+        &mut self,
+        key: &KeyByLabelValues,
+        total_value: f64,
+        _event_count: usize,
+        _timestamp_ms: i64,
+    ) {
+        self.acc.update(key.clone(), total_value);
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc = MultipleSumAccumulator::new();
+    }
+
+    fn is_keyed(&self) -> bool {
+        true
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        std::mem::size_of::<MultipleSumAccumulator>()
+            + self.acc.sums.len() * (std::mem::size_of::<KeyByLabelValues>() + 8)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MultipleMinMaxAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+pub struct MultipleMinMaxAccumulatorUpdater {
+    acc: MultipleMinMaxAccumulator,
+    is_max: bool,
+}
+
+impl MultipleMinMaxAccumulatorUpdater {
+    pub fn new(is_max: bool) -> Self {
+        Self {
+            acc: if is_max {
+                MultipleMinMaxAccumulator::new_max()
+            } else {
+                MultipleMinMaxAccumulator::new_min()
+            },
+            is_max,
+        }
+    }
+}
+
+impl AccumulatorUpdater for MultipleMinMaxAccumulatorUpdater {
+    fn update_single(&mut self, _value: f64, _timestamp_ms: i64) {
+        debug_assert!(
+            false,
+            "update_single called on keyed updater; use update_keyed"
+        );
+    }
+
+    fn update_keyed(&mut self, key: &KeyByLabelValues, value: f64, _timestamp_ms: i64) {
+        self.acc.update(key.clone(), value);
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc = if self.is_max {
+            MultipleMinMaxAccumulator::new_max()
+        } else {
+            MultipleMinMaxAccumulator::new_min()
+        };
+    }
+
+    fn is_keyed(&self) -> bool {
+        true
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        std::mem::size_of::<MultipleMinMaxAccumulator>()
+            + self.acc.values.len() * (std::mem::size_of::<KeyByLabelValues>() + 8)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MultipleArgAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+pub struct MultipleArgAccumulatorUpdater {
+    acc: MultipleArgAccumulator,
+    is_argmax: bool,
+}
+
+impl MultipleArgAccumulatorUpdater {
+    pub fn new(is_argmax: bool) -> Self {
+        Self {
+            acc: if is_argmax {
+                MultipleArgAccumulator::new_argmax()
+            } else {
+                MultipleArgAccumulator::new_argmin()
+            },
+            is_argmax,
+        }
+    }
+}
+
+impl AccumulatorUpdater for MultipleArgAccumulatorUpdater {
+    fn update_single(&mut self, _value: f64, _timestamp_ms: i64) {
+        debug_assert!(
+            false,
+            "update_single called on keyed updater; use update_keyed"
+        );
+    }
+
+    fn update_keyed(&mut self, _key: &KeyByLabelValues, _value: f64, _timestamp_ms: i64) {
+        debug_assert!(
+            false,
+            "update_keyed called on MultipleArgAccumulatorUpdater without an arg_value; \
+             use update_keyed_with_arg"
+        );
+    }
+
+    fn update_keyed_with_arg(
+        &mut self,
+        key: &KeyByLabelValues,
+        _value: f64,
+        timestamp_ms: i64,
+        arg_value: Option<&str>,
+    ) {
+        let Some(arg_value) = arg_value else {
+            // A sample with no arg_value reached an argMax/argMin
+            // accumulator - the derived-value ingest stream this
+            // accumulator is always registered against (see
+            // DerivedValueKind::ArgMax/ArgMin) should never produce one,
+            // but silently keeping the accumulator's prior state is safer
+            // than a bogus update with an empty string.
+            tracing::warn!(
+                "MultipleArgAccumulatorUpdater received a sample with no arg_value; skipping"
+            );
+            return;
+        };
+        // MultipleArg represents SQL argMax(payload, timestamp) / argMin(...).
+        // `value` may have been resolved from the string payload by the worker
+        // (and is therefore a stable string hash), so it is not the comparison
+        // expression.  The derived stream's event timestamp is the comparison
+        // key; retain the original string unchanged as the recoverable payload.
+        self.acc
+            .update(key.clone(), timestamp_ms as f64, arg_value.to_string());
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc = if self.is_argmax {
+            MultipleArgAccumulator::new_argmax()
+        } else {
+            MultipleArgAccumulator::new_argmin()
+        };
+    }
+
+    fn is_keyed(&self) -> bool {
+        true
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        std::mem::size_of::<MultipleArgAccumulator>()
+            + self
+                .acc
+                .values
+                .iter()
+                .map(|(_, (_, s))| std::mem::size_of::<KeyByLabelValues>() + 8 + s.len())
+                .sum::<usize>()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MultipleIncreaseAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+pub struct MultipleIncreaseAccumulatorUpdater {
+    acc: MultipleIncreaseAccumulator,
+}
+
+impl MultipleIncreaseAccumulatorUpdater {
+    pub fn new() -> Self {
+        Self {
+            acc: MultipleIncreaseAccumulator::new(),
+        }
+    }
+}
+
+impl Default for MultipleIncreaseAccumulatorUpdater {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AccumulatorUpdater for MultipleIncreaseAccumulatorUpdater {
+    fn update_single(&mut self, _value: f64, _timestamp_ms: i64) {
+        debug_assert!(
+            false,
+            "update_single called on keyed updater; use update_keyed"
+        );
+    }
+
+    fn update_keyed(&mut self, key: &KeyByLabelValues, value: f64, timestamp_ms: i64) {
+        let measurement = Measurement::new(value);
+        match self.acc.increases.entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                e.get_mut().update(measurement, timestamp_ms);
+            }
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(IncreaseAccumulator::new(
+                    measurement.clone(),
+                    timestamp_ms,
+                    measurement,
+                    timestamp_ms,
+                ));
+            }
+        }
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc = MultipleIncreaseAccumulator::new();
+    }
+
+    fn is_keyed(&self) -> bool {
+        true
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        std::mem::size_of::<MultipleIncreaseAccumulator>()
+            + self.acc.increases.len()
+                * (std::mem::size_of::<KeyByLabelValues>()
+                    + std::mem::size_of::<IncreaseAccumulator>())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CmsAccumulatorUpdater (CountMinSketch)
+// ---------------------------------------------------------------------------
+
+pub struct CmsAccumulatorUpdater {
+    acc: CountMinSketchAccumulator,
+    row_num: usize,
+    col_num: usize,
+    count_events: bool,
+}
+
+impl CmsAccumulatorUpdater {
+    pub fn new(row_num: usize, col_num: usize, count_events: bool) -> Self {
+        Self {
+            acc: CountMinSketchAccumulator::new(row_num, col_num),
+            row_num,
+            col_num,
+            count_events,
+        }
+    }
+}
+
+impl AccumulatorUpdater for CmsAccumulatorUpdater {
+    fn update_single(&mut self, _value: f64, _timestamp_ms: i64) {
+        debug_assert!(
+            false,
+            "update_single called on keyed updater; use update_keyed"
+        );
+    }
+
+    fn update_keyed(&mut self, key: &KeyByLabelValues, value: f64, _timestamp_ms: i64) {
+        let weight = if self.count_events { 1.0 } else { value };
+        self.acc.inner.update(&key.to_semicolon_str(), weight);
+    }
+
+    fn update_keyed_batch(
+        &mut self,
+        key: &KeyByLabelValues,
+        total_value: f64,
+        event_count: usize,
+        _timestamp_ms: i64,
+    ) {
+        let weight = if self.count_events {
+            event_count as f64
+        } else {
+            total_value
+        };
+        self.acc.inner.update(&key.to_semicolon_str(), weight);
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc = CountMinSketchAccumulator::new(self.row_num, self.col_num);
+    }
+
+    fn is_keyed(&self) -> bool {
+        true
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        std::mem::size_of::<CountMinSketchAccumulator>()
+            + self.row_num * self.col_num * std::mem::size_of::<f64>()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CmsWithHeapAccumulatorUpdater (CountMinSketchWithHeap — top-k)
+// ---------------------------------------------------------------------------
+
+/// Keyed updater backing `Statistic::Topk`. Wraps a `CountMinSketchWithHeap`
+/// (CMS + heavy-hitter heap) so the query engine can enumerate the top-k keys
+/// from the heap and read each key's frequency estimate from the sketch.
+///
+/// `count_events` selects the per-sample weight fed into the sketch:
+///   * `true`  → weight 1 per observation (COUNT semantics, e.g. `COUNT(pkt_len)`),
+///   * `false` → the sample value itself (SUM-of-value semantics).
+pub struct CmsWithHeapAccumulatorUpdater {
+    acc: CountMinSketchWithHeapAccumulator,
+    row_num: usize,
+    col_num: usize,
+    heap_size: usize,
+    count_events: bool,
+}
+
+impl CmsWithHeapAccumulatorUpdater {
+    pub fn new(row_num: usize, col_num: usize, heap_size: usize, count_events: bool) -> Self {
+        Self {
+            acc: CountMinSketchWithHeapAccumulator::new(row_num, col_num, heap_size),
+            row_num,
+            col_num,
+            heap_size,
+            count_events,
+        }
+    }
+}
+
+impl AccumulatorUpdater for CmsWithHeapAccumulatorUpdater {
+    fn update_single(&mut self, _value: f64, _timestamp_ms: i64) {
+        debug_assert!(
+            false,
+            "update_single called on keyed updater; use update_keyed"
+        );
+    }
+
+    fn update_keyed(&mut self, key: &KeyByLabelValues, value: f64, _timestamp_ms: i64) {
+        let weight = if self.count_events { 1.0 } else { value };
+        self.acc.inner.update(&key.to_semicolon_str(), weight);
+    }
+
+    fn update_keyed_batch(
+        &mut self,
+        key: &KeyByLabelValues,
+        total_value: f64,
+        event_count: usize,
+        _timestamp_ms: i64,
+    ) {
+        let weight = if self.count_events {
+            event_count as f64
+        } else {
+            total_value
+        };
+        self.acc.inner.update(&key.to_semicolon_str(), weight);
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc =
+            CountMinSketchWithHeapAccumulator::new(self.row_num, self.col_num, self.heap_size);
+    }
+
+    fn is_keyed(&self) -> bool {
+        true
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        std::mem::size_of::<CountMinSketchWithHeapAccumulator>()
+            + self.row_num * self.col_num * std::mem::size_of::<f64>()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HydraKllAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+pub struct HydraKllAccumulatorUpdater {
+    acc: HydraKllSketchAccumulator,
+    row_num: usize,
+    col_num: usize,
+    k: u16,
+}
+
+impl HydraKllAccumulatorUpdater {
+    pub fn new(row_num: usize, col_num: usize, k: u16) -> Self {
+        Self {
+            acc: HydraKllSketchAccumulator::new(row_num, col_num, k),
+            row_num,
+            col_num,
+            k,
+        }
+    }
+}
+
+impl AccumulatorUpdater for HydraKllAccumulatorUpdater {
+    fn update_single(&mut self, _value: f64, _timestamp_ms: i64) {
+        debug_assert!(
+            false,
+            "update_single called on keyed updater; use update_keyed"
+        );
+    }
+
+    fn update_keyed(&mut self, key: &KeyByLabelValues, value: f64, _timestamp_ms: i64) {
+        self.acc.update(key, value);
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc = HydraKllSketchAccumulator::new(self.row_num, self.col_num, self.k);
+    }
+
+    fn is_keyed(&self) -> bool {
+        true
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        // Rough estimate: each cell is a KLL sketch
+        std::mem::size_of::<HydraKllSketchAccumulator>() + self.row_num * self.col_num * 4096
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SetAggregatorAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+pub struct SetAggregatorAccumulatorUpdater {
+    acc: SetAggregatorAccumulator,
+}
+
+impl SetAggregatorAccumulatorUpdater {
+    pub fn new() -> Self {
+        Self {
+            acc: SetAggregatorAccumulator::new(),
+        }
+    }
+}
+
+impl Default for SetAggregatorAccumulatorUpdater {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AccumulatorUpdater for SetAggregatorAccumulatorUpdater {
+    fn update_single(&mut self, _value: f64, _timestamp_ms: i64) {
+        debug_assert!(
+            false,
+            "update_single called on SetAggregator; use update_keyed"
+        );
+    }
+
+    fn update_keyed(&mut self, key: &KeyByLabelValues, _value: f64, _timestamp_ms: i64) {
+        self.acc.add_key(key.clone());
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc = SetAggregatorAccumulator::new();
+    }
+
+    fn is_keyed(&self) -> bool {
+        true
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        std::mem::size_of::<SetAggregatorAccumulator>()
+            + self.acc.len() * std::mem::size_of::<String>()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DeltaSetAggregatorAccumulatorUpdater
+// ---------------------------------------------------------------------------
+
+pub struct DeltaSetAggregatorAccumulatorUpdater {
+    acc: DeltaSetAggregatorAccumulator,
+}
+
+impl DeltaSetAggregatorAccumulatorUpdater {
+    pub fn new() -> Self {
+        Self {
+            acc: DeltaSetAggregatorAccumulator::new(),
+        }
+    }
+}
+
+impl Default for DeltaSetAggregatorAccumulatorUpdater {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AccumulatorUpdater for DeltaSetAggregatorAccumulatorUpdater {
+    fn update_single(&mut self, _value: f64, _timestamp_ms: i64) {
+        debug_assert!(
+            false,
+            "update_single called on DeltaSetAggregator; use update_keyed"
+        );
+    }
+
+    fn update_keyed(&mut self, key: &KeyByLabelValues, _value: f64, _timestamp_ms: i64) {
+        self.acc.add_key(key.clone());
+    }
+
+    impl_accumulator_methods!(acc);
+
+    fn reset(&mut self) {
+        self.acc = DeltaSetAggregatorAccumulator::new();
+    }
+
+    fn is_keyed(&self) -> bool {
+        true
+    }
+
+    fn memory_usage_bytes(&self) -> usize {
+        std::mem::size_of::<DeltaSetAggregatorAccumulator>()
+            + (self.acc.added.len() + self.acc.removed.len())
+                * std::mem::size_of::<KeyByLabelValues>()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Config helpers
+// ---------------------------------------------------------------------------
+
+/// Return `true` if `config` produces a keyed (MultipleSubpopulation) updater,
+/// without allocating an updater object.
+///
+/// **Contract:** this must agree with every concrete `AccumulatorUpdater::is_keyed()`
+/// implementation. When a new accumulator type is added, update both here and
+/// in the corresponding struct.
+pub fn config_is_keyed(config: &AggregationConfig) -> bool {
+    matches!(
+        config.aggregation_type,
+        AggregationType::MultipleSubpopulation
+            | AggregationType::MultipleSum
+            | AggregationType::MultipleIncrease
+            | AggregationType::MultipleMinMax
+            | AggregationType::CountMinSketch
+            | AggregationType::CountMinSketchWithHeap
+            | AggregationType::HydraKLL
+            | AggregationType::SetAggregator
+            | AggregationType::DeltaSetAggregator
+    )
+}
+
+/// Extract the KLL `k` parameter. Capital `"K"` takes precedence over lowercase
+/// `"k"` to match the convention used by the top-level aggregation type arms.
+fn kll_k_param(config: &AggregationConfig) -> Result<u16, String> {
+    config
+        .parameters
+        .get("K")
+        .or_else(|| config.parameters.get("k"))
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u16::try_from(v).ok())
+        .ok_or_else(|| "KLL config missing required parameter (tried: K, k)".to_string())
+}
+
+/// Extract `(row_num, col_num)` for CMS / HydraKLL configs.
+///
+/// Accepts the planner-canonical `depth`/`width` names first, then falls back
+/// to the `row_num`/`col_num` aliases — mirroring `cms_heap_params()`.
+fn cms_params(config: &AggregationConfig) -> Result<(usize, usize), String> {
+    let read = |names: &[&str]| -> Result<usize, String> {
+        names
+            .iter()
+            .find_map(|n| config.parameters.get(*n).and_then(|v| v.as_u64()))
+            .map(|v| v as usize)
+            .ok_or_else(|| {
+                format!(
+                    "CMS config missing required parameter (tried: {})",
+                    names.join(", ")
+                )
+            })
+    };
+    let row_num = read(&["depth", "row_num"])?;
+    let col_num = read(&["width", "col_num"])?;
+    Ok((row_num, col_num))
+}
+
+/// Extract `(row_num, col_num, k)` for HydraKLL configs.
+fn hydra_kll_params(config: &AggregationConfig) -> Result<(usize, usize, u16), String> {
+    let (row_num, col_num) = cms_params(config)?;
+    Ok((row_num, col_num, kll_k_param(config)?))
+}
+
+/// Extract `(row_num, col_num, heap_size)` for CountMinSketchWithHeap configs.
+///
+/// Accepts the planner/Arroyo-canonical `depth`/`width`/`heapsize` names first,
+/// then falls back to the `row_num`/`col_num`/`heap_size` aliases. All three
+/// parameters are required — the planner always emits them and their absence
+/// indicates a malformed config.
+fn cms_heap_params(config: &AggregationConfig) -> Result<(usize, usize, usize), String> {
+    let read = |names: &[&str]| -> Result<usize, String> {
+        names
+            .iter()
+            .find_map(|n| config.parameters.get(*n).and_then(|v| v.as_u64()))
+            .map(|v| v as usize)
+            .ok_or_else(|| {
+                format!(
+                    "CountMinSketchWithHeap config missing required parameter (tried: {})",
+                    names.join(", ")
+                )
+            })
+    };
+    let row_num = read(&["depth", "row_num"])?;
+    let col_num = read(&["width", "col_num"])?;
+    let heap_size = read(&["heapsize", "heap_size"])?;
+    Ok((row_num, col_num, heap_size))
+}
+
+/// Whether a CountMinSketchWithHeap config should count events (weight 1 per
+/// observation, COUNT semantics) rather than summing the sample value.
+/// Defaults to `true` so `COUNT(...)` top-k works out of the box.
+fn cms_count_events(config: &AggregationConfig) -> bool {
+    config
+        .parameters
+        .get("count_events")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+/// Extract the HLL `precision` parameter from a config. Falls back to
+/// `DEFAULT_HLL_PRECISION` (14) when absent or non-numeric. The valid range is
+/// 4..=18 per the underlying `HllSketch` storage; out-of-range values are
+/// clamped and warned about so a typo doesn't crash the streaming worker.
+fn hll_precision_param(config: &AggregationConfig) -> u32 {
+    let raw = config
+        .parameters
+        .get("precision")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
+    match raw {
+        Some(p) if (4..=18).contains(&p) => p,
+        Some(p) => {
+            tracing::warn!(
+                "HLL precision {p} is out of range (4..=18); using default {DEFAULT_HLL_PRECISION}"
+            );
+            DEFAULT_HLL_PRECISION
+        }
+        None => DEFAULT_HLL_PRECISION,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Factory function
+// ---------------------------------------------------------------------------
+
+/// Create an appropriate `AccumulatorUpdater` from an `AggregationConfig`.
+///
+/// Returns `Err` if the config is of a type that requires specific parameters
+/// (e.g. `CountMinSketchWithHeap`, `CountMinSketch`, `HydraKLL`, KLL variants)
+/// but those parameters are absent or invalid.
+pub fn create_accumulator_updater(
+    config: &AggregationConfig,
+) -> Result<Box<dyn AccumulatorUpdater>, String> {
+    let sub_type = config.aggregation_sub_type.as_str();
+
+    match config.aggregation_type {
+        AggregationType::SingleSubpopulation => match sub_type {
+            "Sum" | "sum" => Ok(Box::new(SumAccumulatorUpdater::new())),
+            "Min" | "min" => Ok(Box::new(MinMaxAccumulatorUpdater::new(false))),
+            "Max" | "max" => Ok(Box::new(MinMaxAccumulatorUpdater::new(true))),
+            "Increase" | "increase" => Ok(Box::new(IncreaseAccumulatorUpdater::new())),
+            "DatasketchesKLL" | "datasketches_kll" | "KLL" | "kll" => {
+                Ok(Box::new(KllAccumulatorUpdater::new(kll_k_param(config)?)))
+            }
+            other => {
+                tracing::warn!(
+                    "Unknown SingleSubpopulation sub_type '{}', defaulting to Sum",
+                    other
+                );
+                Ok(Box::new(SumAccumulatorUpdater::new()))
+            }
+        },
+        AggregationType::MultipleSubpopulation => match sub_type {
+            "Sum" | "sum" => Ok(Box::new(MultipleSumAccumulatorUpdater::new())),
+            "Min" | "min" => Ok(Box::new(MultipleMinMaxAccumulatorUpdater::new(false))),
+            "Max" | "max" => Ok(Box::new(MultipleMinMaxAccumulatorUpdater::new(true))),
+            "Increase" | "increase" => Ok(Box::new(MultipleIncreaseAccumulatorUpdater::new())),
+            "CountMinSketch" | "count_min_sketch" | "CMS" | "cms" => {
+                let (row_num, col_num) = cms_params(config)?;
+                Ok(Box::new(CmsAccumulatorUpdater::new(
+                    row_num,
+                    col_num,
+                    sub_type.eq_ignore_ascii_case("count"),
+                )))
+            }
+            "HydraKLL" | "hydra_kll" => {
+                let (row_num, col_num, k) = hydra_kll_params(config)?;
+                Ok(Box::new(HydraKllAccumulatorUpdater::new(
+                    row_num, col_num, k,
+                )))
+            }
+            other => {
+                tracing::warn!(
+                    "Unknown MultipleSubpopulation sub_type '{}', defaulting to Sum",
+                    other
+                );
+                Ok(Box::new(MultipleSumAccumulatorUpdater::new()))
+            }
+        },
+        AggregationType::DatasketchesKLL => {
+            Ok(Box::new(KllAccumulatorUpdater::new(kll_k_param(config)?)))
+        }
+        AggregationType::MultipleSum => Ok(Box::new(MultipleSumAccumulatorUpdater::new())),
+        AggregationType::MultipleIncrease => {
+            Ok(Box::new(MultipleIncreaseAccumulatorUpdater::new()))
+        }
+        AggregationType::MultipleMinMax => Ok(Box::new(MultipleMinMaxAccumulatorUpdater::new(
+            sub_type.eq_ignore_ascii_case("max"),
+        ))),
+        AggregationType::MultipleArg => Ok(Box::new(MultipleArgAccumulatorUpdater::new(
+            sub_type.eq_ignore_ascii_case("argmax"),
+        ))),
+        AggregationType::OrderedTransition => {
+            let state_label = config
+                .parameters
+                .get("state_label")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    "OrderedTransition config missing string parameter state_label".to_string()
+                })?;
+            let state_index = config
+                .aggregated_labels
+                .labels
+                .iter()
+                .position(|label| label == state_label)
+                .ok_or_else(|| {
+                    format!(
+                        "OrderedTransition state_label {state_label:?} is not in aggregated labels {:?}",
+                        config.aggregated_labels.labels
+                    )
+                })?;
+            Ok(Box::new(OrderedTransitionAccumulatorUpdater::new(
+                state_index,
+            )))
+        }
+        AggregationType::Sum => Ok(Box::new(SumAccumulatorUpdater::new())),
+        AggregationType::MinMax => Ok(Box::new(MinMaxAccumulatorUpdater::new(
+            sub_type.eq_ignore_ascii_case("max"),
+        ))),
+        AggregationType::Increase => Ok(Box::new(IncreaseAccumulatorUpdater::new())),
+        AggregationType::CountMinSketch => {
+            let (row_num, col_num) = cms_params(config)?;
+            Ok(Box::new(CmsAccumulatorUpdater::new(
+                row_num,
+                col_num,
+                sub_type.eq_ignore_ascii_case("count"),
+            )))
+        }
+        AggregationType::CountMinSketchWithHeap => {
+            let (row_num, col_num, heap_size) = cms_heap_params(config)?;
+            Ok(Box::new(CmsWithHeapAccumulatorUpdater::new(
+                row_num,
+                col_num,
+                heap_size,
+                cms_count_events(config),
+            )))
+        }
+        AggregationType::HydraKLL => {
+            let (row_num, col_num, k) = hydra_kll_params(config)?;
+            Ok(Box::new(HydraKllAccumulatorUpdater::new(
+                row_num, col_num, k,
+            )))
+        }
+        AggregationType::HLL => Ok(Box::new(HllAccumulatorUpdater::new(hll_precision_param(
+            config,
+        )))),
+        AggregationType::SetAggregator => Ok(Box::new(SetAggregatorAccumulatorUpdater::new())),
+        AggregationType::DeltaSetAggregator => {
+            Ok(Box::new(DeltaSetAggregatorAccumulatorUpdater::new()))
+        }
+        other => {
+            tracing::warn!(
+                "Unknown aggregation_type '{:?}', defaulting to SingleSubpopulation Sum",
+                other
+            );
+            Ok(Box::new(SumAccumulatorUpdater::new()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asap_types::enums::{AggregationType, WindowType};
+
+    #[test]
+    fn test_sum_updater() {
+        let mut updater = SumAccumulatorUpdater::new();
+        assert!(!updater.is_keyed());
+
+        updater.update_single(1.0, 1000);
+        updater.update_single(2.0, 2000);
+        updater.update_single(3.0, 3000);
+
+        let acc = updater.take_accumulator();
+        assert_eq!(acc.type_name(), "SumAccumulator");
+    }
+
+    #[test]
+    fn test_minmax_updater() {
+        let mut updater = MinMaxAccumulatorUpdater::new(true);
+        updater.update_single(5.0, 1000);
+        updater.update_single(3.0, 2000);
+        updater.update_single(7.0, 3000);
+
+        let acc = updater.take_accumulator();
+        assert_eq!(acc.type_name(), "MinMaxAccumulator");
+    }
+
+    #[test]
+    fn test_increase_updater() {
+        let mut updater = IncreaseAccumulatorUpdater::new();
+        updater.update_single(10.0, 1000);
+        updater.update_single(15.0, 2000);
+
+        let acc = updater.take_accumulator();
+        assert_eq!(acc.type_name(), "IncreaseAccumulator");
+    }
+
+    #[test]
+    fn test_kll_updater() {
+        let mut updater = KllAccumulatorUpdater::new(200);
+        for i in 1..=10 {
+            updater.update_single(i as f64, i * 1000);
+        }
+
+        let acc = updater.take_accumulator();
+        assert_eq!(acc.type_name(), "DatasketchesKLLAccumulator");
+    }
+
+    #[test]
+    fn test_multiple_sum_updater() {
+        let mut updater = MultipleSumAccumulatorUpdater::new();
+        assert!(updater.is_keyed());
+
+        let key_a = KeyByLabelValues::new_with_labels(vec!["a".to_string()]);
+        let key_b = KeyByLabelValues::new_with_labels(vec!["b".to_string()]);
+
+        updater.update_keyed(&key_a, 1.0, 1000);
+        updater.update_keyed(&key_b, 2.0, 2000);
+
+        let acc = updater.take_accumulator();
+        assert_eq!(acc.type_name(), "MultipleSumAccumulator");
+    }
+
+    #[test]
+    fn test_multiple_sum_accepts_weighted_batch() {
+        let mut updater = MultipleSumAccumulatorUpdater::new();
+        let key = KeyByLabelValues::new_with_labels(vec!["64500".to_string()]);
+
+        updater.update_keyed_batch(&key, 42.5, 7, 0);
+
+        let acc = updater.take_accumulator();
+        let sum = acc
+            .as_any()
+            .downcast_ref::<MultipleSumAccumulator>()
+            .expect("MultipleSumAccumulator");
+        assert_eq!(sum.sums.get(&key), Some(&42.5));
+    }
+
+    fn multiple_arg_value(
+        updater: &MultipleArgAccumulatorUpdater,
+        key: &KeyByLabelValues,
+    ) -> (f64, String) {
+        let snapshot = updater.snapshot_accumulator();
+        snapshot
+            .as_any()
+            .downcast_ref::<MultipleArgAccumulator>()
+            .unwrap()
+            .values
+            .get(key)
+            .cloned()
+            .unwrap()
+    }
+
+    #[test]
+    fn multiple_argmax_compares_timestamp_and_preserves_string_payload() {
+        let mut updater = MultipleArgAccumulatorUpdater::new(true);
+        let operation = KeyByLabelValues::new_with_labels(vec!["operation".to_string()]);
+        let path = KeyByLabelValues::new_with_labels(vec!["as_path".to_string()]);
+
+        // Deliberately make the sample values disagree with timestamp order.
+        // These values model the string-hash surrogate produced downstream of
+        // value resolution and must have no influence on ArgMax selection.
+        updater.update_keyed_with_arg(&operation, 9.0e15, 1_000, Some("A"));
+        updater.update_keyed_with_arg(&operation, 1.0, 2_000, Some("W"));
+        assert_eq!(
+            multiple_arg_value(&updater, &operation),
+            (2_000.0, "W".into())
+        );
+
+        updater.update_keyed_with_arg(&operation, 1.0e18, 1_500, Some("A"));
+        assert_eq!(
+            multiple_arg_value(&updater, &operation),
+            (2_000.0, "W".into())
+        );
+
+        updater.update_keyed_with_arg(&path, 8.0e15, 3_000, Some("44393 150000 6939 6762 42313"));
+        updater.update_keyed_with_arg(&path, 2.0, 4_000, Some("44393 35710 12713 42313"));
+        assert_eq!(
+            multiple_arg_value(&updater, &path),
+            (4_000.0, "44393 35710 12713 42313".into())
+        );
+    }
+
+    #[test]
+    fn multiple_arg_equal_timestamp_keeps_existing_payload() {
+        let mut updater = MultipleArgAccumulatorUpdater::new(true);
+        let key = KeyByLabelValues::new_with_labels(vec!["prefix".to_string()]);
+        updater.update_keyed_with_arg(&key, 1.0, 2_000, Some("first"));
+        updater.update_keyed_with_arg(&key, 9.0e15, 2_000, Some("second"));
+        assert_eq!(
+            multiple_arg_value(&updater, &key),
+            (2_000.0, "first".into())
+        );
+    }
+
+    #[test]
+    fn multiple_argmin_reverses_timestamp_comparison() {
+        let mut updater = MultipleArgAccumulatorUpdater::new(false);
+        let key_a = KeyByLabelValues::new_with_labels(vec!["a".to_string()]);
+        let key_b = KeyByLabelValues::new_with_labels(vec!["b".to_string()]);
+
+        updater.update_keyed_with_arg(&key_a, 1.0, 3_000, Some("late"));
+        updater.update_keyed_with_arg(&key_a, 9.0e15, 1_000, Some("early"));
+        updater.update_keyed_with_arg(&key_a, 0.0, 2_000, Some("middle"));
+        updater.update_keyed_with_arg(&key_b, 7.0, 1_500, Some("other-group"));
+
+        assert_eq!(
+            multiple_arg_value(&updater, &key_a),
+            (1_000.0, "early".into())
+        );
+        assert_eq!(
+            multiple_arg_value(&updater, &key_b),
+            (1_500.0, "other-group".into())
+        );
+    }
+
+    #[test]
+    fn test_reset_clears_state() {
+        let mut updater = SumAccumulatorUpdater::new();
+        updater.update_single(100.0, 1000);
+        updater.reset();
+        // After reset, should produce a fresh accumulator
+        let acc = updater.take_accumulator();
+        assert_eq!(acc.type_name(), "SumAccumulator");
+    }
+
+    #[test]
+    fn test_config_is_keyed() {
+        use std::collections::HashMap;
+
+        let make_config = |agg_type: AggregationType, sub_type: &str| {
+            AggregationConfig::new(
+                1,
+                agg_type,
+                sub_type.to_string(),
+                HashMap::new(),
+                promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+                promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+                promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+                String::new(),
+                60_000,
+                0,
+                WindowType::Tumbling,
+                0, // offset_ms
+                "m".to_string(),
+                "m".to_string(),
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+
+        // Non-keyed types
+        assert!(!config_is_keyed(&make_config(
+            AggregationType::SingleSubpopulation,
+            "Sum"
+        )));
+        assert!(!config_is_keyed(&make_config(AggregationType::Sum, "")));
+        assert!(!config_is_keyed(&make_config(
+            AggregationType::DatasketchesKLL,
+            ""
+        )));
+        assert!(!config_is_keyed(&make_config(
+            AggregationType::Increase,
+            ""
+        )));
+
+        // Keyed types
+        assert!(config_is_keyed(&make_config(
+            AggregationType::MultipleSubpopulation,
+            "Sum"
+        )));
+        assert!(config_is_keyed(&make_config(
+            AggregationType::MultipleSum,
+            ""
+        )));
+        assert!(config_is_keyed(&make_config(
+            AggregationType::MultipleIncrease,
+            ""
+        )));
+        assert!(config_is_keyed(&make_config(
+            AggregationType::MultipleMinMax,
+            ""
+        )));
+        assert!(config_is_keyed(&make_config(
+            AggregationType::CountMinSketch,
+            ""
+        )));
+        assert!(config_is_keyed(&make_config(AggregationType::HydraKLL, "")));
+
+        // Verify agreement with updater.is_keyed() for types that need no sketch params.
+        for (agg_type, sub_type) in &[
+            (AggregationType::SingleSubpopulation, "Sum"),
+            (AggregationType::MultipleSubpopulation, "Sum"),
+            (AggregationType::MultipleSum, ""),
+        ] {
+            let config = make_config(*agg_type, sub_type);
+            let updater = create_accumulator_updater(&config).unwrap();
+            assert_eq!(
+                config_is_keyed(&config),
+                updater.is_keyed(),
+                "config_is_keyed disagrees with updater.is_keyed() for type={:?}",
+                agg_type
+            );
+        }
+
+        // Sketch types require params — build configs with the required parameters.
+        let make_config_with_params =
+            |agg_type: AggregationType,
+             sub_type: &str,
+             params: std::collections::HashMap<String, serde_json::Value>| {
+                AggregationConfig::new(
+                    1,
+                    agg_type,
+                    sub_type.to_string(),
+                    params,
+                    promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+                    promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+                    promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+                    String::new(),
+                    60,
+                    0,
+                    WindowType::Tumbling,
+                    0, // offset_ms
+                    "m".to_string(),
+                    "m".to_string(),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+        for (agg_type, sub_type, params) in [
+            (AggregationType::DatasketchesKLL, "", kll_params_required()),
+            (AggregationType::CountMinSketch, "", cms_params_required()),
+        ] {
+            let config = make_config_with_params(agg_type, sub_type, params);
+            let updater = create_accumulator_updater(&config).unwrap();
+            assert_eq!(
+                config_is_keyed(&config),
+                updater.is_keyed(),
+                "config_is_keyed disagrees with updater.is_keyed() for type={:?}",
+                agg_type
+            );
+        }
+    }
+
+    // HLL: `AggregationType::HLL` must build `HllAccumulatorUpdater` (hashes samples
+    // into a sketch), not fall through to the default `SumAccumulatorUpdater`.
+
+    #[test]
+    fn test_hll_updater_via_factory_routes_to_hll_accumulator() {
+        use std::collections::HashMap;
+        let config = AggregationConfig::new(
+            42,
+            AggregationType::HLL,
+            String::new(),
+            HashMap::new(),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            String::new(),
+            60_000,
+            0,
+            WindowType::Tumbling,
+            0, // offset_ms
+            "m".to_string(),
+            "m".to_string(),
+            None,
+            None,
+            None,
+            None,
+        );
+        let mut updater = create_accumulator_updater(&config).unwrap();
+        assert!(
+            !updater.is_keyed(),
+            "HLL is single-population per grouping key (like KLL), not keyed",
+        );
+
+        // Feed 100 distinct values; the resulting accumulator should report an
+        // estimate near 100 (not a sum of 0+1+…+99 ≈ 4950, which is what the
+        // old SumAccumulatorUpdater fallback would have produced).
+        for i in 0..100 {
+            updater.update_single(i as f64, i * 1000);
+        }
+        let acc = updater.take_accumulator();
+        assert_eq!(acc.type_name(), "HllAccumulator");
+        assert_eq!(acc.get_accumulator_type(), AggregationType::HLL);
+
+        let hll = acc
+            .as_any()
+            .downcast_ref::<crate::precompute_operators::HllAccumulator>()
+            .expect("factory must produce HllAccumulator for AggregationType::HLL");
+        let est = hll.estimate();
+        assert!(
+            est > 90.0 && est < 110.0,
+            "100 distinct inserts should yield estimate near 100, got {est}",
+        );
+    }
+
+    #[test]
+    fn test_hll_updater_precision_param_propagates() {
+        // `parameters: { precision: 12 }` must flow into the HllAccumulator, not
+        // be silently dropped. 12-bit precision yields a 4 KiB register array,
+        // serialising to a noticeably smaller msgpack body than the 16 KiB
+        // default — that's the property we check (no need to assert exact size).
+        use std::collections::HashMap;
+        let mut params = HashMap::new();
+        params.insert("precision".to_string(), serde_json::Value::from(12_u64));
+        let config = AggregationConfig::new(
+            7,
+            AggregationType::HLL,
+            String::new(),
+            params,
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            String::new(),
+            60_000,
+            0,
+            WindowType::Tumbling,
+            0, // offset_ms
+            "m".to_string(),
+            "m".to_string(),
+            None,
+            None,
+            None,
+            None,
+        );
+        let updater = create_accumulator_updater(&config).unwrap();
+        let acc = updater.snapshot_accumulator();
+        let hll = acc
+            .as_any()
+            .downcast_ref::<crate::precompute_operators::HllAccumulator>()
+            .expect("AggregationType::HLL → HllAccumulator");
+        assert_eq!(hll.precision(), 12);
+    }
+
+    #[test]
+    fn test_hll_updater_default_precision_is_14() {
+        // When no `precision` parameter is supplied, the factory must use the
+        // documented default (14) — not whatever the type default resolves to.
+        use std::collections::HashMap;
+        let config = AggregationConfig::new(
+            7,
+            AggregationType::HLL,
+            String::new(),
+            HashMap::new(),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            String::new(),
+            60_000,
+            0,
+            WindowType::Tumbling,
+            0, // offset_ms
+            "m".to_string(),
+            "m".to_string(),
+            None,
+            None,
+            None,
+            None,
+        );
+        let updater = create_accumulator_updater(&config).unwrap();
+        let acc = updater.snapshot_accumulator();
+        let hll = acc
+            .as_any()
+            .downcast_ref::<crate::precompute_operators::HllAccumulator>()
+            .expect("AggregationType::HLL → HllAccumulator");
+        assert_eq!(hll.precision(), 14);
+    }
+
+    #[test]
+    fn test_hll_updater_reset_clears_state() {
+        // After reset(), a freshly-taken accumulator must produce an empty (0.0)
+        // estimate — otherwise pane reuse across tumbling windows would leak
+        // distinct values from the previous pane into the next.
+        use std::collections::HashMap;
+        let config = AggregationConfig::new(
+            7,
+            AggregationType::HLL,
+            String::new(),
+            HashMap::new(),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            String::new(),
+            60_000,
+            0,
+            WindowType::Tumbling,
+            0, // offset_ms
+            "m".to_string(),
+            "m".to_string(),
+            None,
+            None,
+            None,
+            None,
+        );
+        let mut updater = create_accumulator_updater(&config).unwrap();
+        for i in 0..50 {
+            updater.update_single(i as f64, 0);
+        }
+        updater.reset();
+        let acc = updater.take_accumulator();
+        let hll = acc
+            .as_any()
+            .downcast_ref::<crate::precompute_operators::HllAccumulator>()
+            .unwrap();
+        assert_eq!(hll.estimate(), 0.0);
+    }
+
+    #[test]
+    fn test_kll_k_param_capital_k() {
+        // SingleSubpopulation/KLL with capital "K" param should use it (not default to 200)
+        use std::collections::HashMap;
+        let mut params = HashMap::new();
+        params.insert("K".to_string(), serde_json::Value::from(50_u64));
+        let config = AggregationConfig::new(
+            1,
+            AggregationType::SingleSubpopulation,
+            "DatasketchesKLL".to_string(),
+            params,
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            String::new(),
+            60_000,
+            0,
+            WindowType::Tumbling,
+            0, // offset_ms
+            "m".to_string(),
+            "m".to_string(),
+            None,
+            None,
+            None,
+            None,
+        );
+        let updater = create_accumulator_updater(&config).unwrap();
+        let acc = updater.snapshot_accumulator();
+        let kll = acc
+            .as_any()
+            .downcast_ref::<crate::precompute_operators::datasketches_kll_accumulator::DatasketchesKLLAccumulator>()
+            .expect("should be KLL");
+        assert_eq!(kll.inner.k, 50, "k should be 50 from capital-K param");
+    }
+
+    #[test]
+    fn test_kll_missing_k_param_returns_err() {
+        use std::collections::HashMap;
+        let config = AggregationConfig::new(
+            1,
+            AggregationType::DatasketchesKLL,
+            String::new(),
+            HashMap::new(),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            String::new(),
+            60_000,
+            0,
+            WindowType::Tumbling,
+            0, // offset_ms
+            "m".to_string(),
+            "m".to_string(),
+            None,
+            None,
+            None,
+            None,
+        );
+        let err = create_accumulator_updater(&config)
+            .err()
+            .expect("expected Err for missing K param");
+        assert!(
+            err.contains("K"),
+            "error should mention the missing parameter name"
+        );
+    }
+
+    #[test]
+    fn test_cms_missing_params_returns_err() {
+        use std::collections::HashMap;
+        let config = AggregationConfig::new(
+            1,
+            AggregationType::CountMinSketch,
+            String::new(),
+            HashMap::new(),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            String::new(),
+            60_000,
+            0,
+            WindowType::Tumbling,
+            0, // offset_ms
+            "m".to_string(),
+            "m".to_string(),
+            None,
+            None,
+            None,
+            None,
+        );
+        let err = create_accumulator_updater(&config)
+            .err()
+            .expect("expected Err for missing params");
+        // Error must mention both aliases so callers know what's accepted.
+        assert!(
+            err.contains("depth") && err.contains("row_num"),
+            "error should mention accepted parameter names, got: {err}"
+        );
+    }
+
+    #[test]
+    fn test_cms_depth_width_params_accepted() {
+        // Planner emits depth/width; engine must accept them without error.
+        use std::collections::HashMap;
+        let mut params = HashMap::new();
+        params.insert("depth".to_string(), serde_json::json!(3_u64));
+        params.insert("width".to_string(), serde_json::json!(1024_u64));
+        let config = AggregationConfig::new(
+            21,
+            AggregationType::CountMinSketch,
+            String::new(),
+            params,
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            String::new(),
+            15_000,
+            0,
+            WindowType::Tumbling,
+            0, // offset_ms
+            "fake_metric".to_string(),
+            "fake_metric".to_string(),
+            None,
+            None,
+            None,
+            None,
+        );
+        let updater = create_accumulator_updater(&config)
+            .expect("depth/width params must be accepted by CountMinSketch");
+        assert!(updater.is_keyed());
+        assert_eq!(
+            updater.snapshot_accumulator().type_name(),
+            "CountMinSketchAccumulator"
+        );
+    }
+
+    #[test]
+    fn test_plain_cms_count_subtype_counts_events() {
+        let mut params = std::collections::HashMap::new();
+        params.insert("depth".to_string(), serde_json::json!(3_u64));
+        params.insert("width".to_string(), serde_json::json!(1024_u64));
+        let mut config = AggregationConfig::new(
+            22,
+            AggregationType::CountMinSketch,
+            "count".to_string(),
+            params,
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            String::new(),
+            60_000,
+            0,
+            WindowType::Tumbling,
+            0,
+            "m".to_string(),
+            "m".to_string(),
+            None,
+            None,
+            None,
+            None,
+        );
+        config.aggregation_sub_type = "count".to_string();
+        let mut updater = create_accumulator_updater(&config).unwrap();
+        let key = KeyByLabelValues::new_with_labels(vec!["k".to_string()]);
+        for _ in 0..5 {
+            updater.update_keyed(&key, 1000.0, 0);
+        }
+        let acc = updater.take_accumulator();
+        let cms = acc
+            .as_any()
+            .downcast_ref::<CountMinSketchAccumulator>()
+            .unwrap();
+        assert_eq!(cms.query_key(&key), 5.0);
+    }
+
+    #[test]
+    fn test_plain_cms_sum_subtype_sums_values() {
+        let mut params = std::collections::HashMap::new();
+        params.insert("depth".to_string(), serde_json::json!(3_u64));
+        params.insert("width".to_string(), serde_json::json!(1024_u64));
+        let mut config = AggregationConfig::new(
+            23,
+            AggregationType::CountMinSketch,
+            "sum".to_string(),
+            params,
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            String::new(),
+            60_000,
+            0,
+            WindowType::Tumbling,
+            0,
+            "m".to_string(),
+            "m".to_string(),
+            None,
+            None,
+            None,
+            None,
+        );
+        config.aggregation_sub_type = "sum".to_string();
+        let mut updater = create_accumulator_updater(&config).unwrap();
+        let key = KeyByLabelValues::new_with_labels(vec!["k".to_string()]);
+        for _ in 0..5 {
+            updater.update_keyed(&key, 10.0, 0);
+        }
+        let acc = updater.take_accumulator();
+        let cms = acc
+            .as_any()
+            .downcast_ref::<CountMinSketchAccumulator>()
+            .unwrap();
+        assert_eq!(cms.query_key(&key), 50.0);
+    }
+
+    fn kll_params_required() -> std::collections::HashMap<String, serde_json::Value> {
+        let mut p = std::collections::HashMap::new();
+        p.insert("K".to_string(), serde_json::json!(200_u64));
+        p
+    }
+
+    fn cms_params_required() -> std::collections::HashMap<String, serde_json::Value> {
+        let mut p = std::collections::HashMap::new();
+        p.insert("row_num".to_string(), serde_json::json!(4_u64));
+        p.insert("col_num".to_string(), serde_json::json!(1000_u64));
+        p
+    }
+
+    fn cms_heap_params_required() -> std::collections::HashMap<String, serde_json::Value> {
+        let mut p = std::collections::HashMap::new();
+        p.insert("depth".to_string(), serde_json::json!(3_u64));
+        p.insert("width".to_string(), serde_json::json!(1024_u64));
+        p.insert("heapsize".to_string(), serde_json::json!(32_u64));
+        p
+    }
+
+    fn cms_heap_config(
+        parameters: std::collections::HashMap<String, serde_json::Value>,
+    ) -> AggregationConfig {
+        AggregationConfig::new(
+            101,
+            AggregationType::CountMinSketchWithHeap,
+            "topk".to_string(),
+            parameters,
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![
+                "srcip".to_string()
+            ]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            String::new(),
+            1_000,
+            0,
+            WindowType::Tumbling,
+            0, // offset_ms
+            "netflow_table".to_string(),
+            "netflow_table".to_string(),
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn ordered_transition_uses_named_state_after_label_canonicalization() {
+        let config = AggregationConfig::new(
+            102,
+            AggregationType::OrderedTransition,
+            "topk".to_string(),
+            std::collections::HashMap::from([(
+                "state_label".to_string(),
+                serde_json::json!("operation"),
+            )]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![
+                "prefix".to_string()
+            ]),
+            // KeyByLabelNames canonicalizes this to operation, peer_ip. The
+            // updater must locate operation by name rather than assuming the
+            // final component is the transition state.
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![
+                "peer_ip".to_string(),
+                "operation".to_string(),
+            ]),
+            promql_utilities::data_model::key_by_label_names::KeyByLabelNames::new(vec![]),
+            String::new(),
+            300_000,
+            300_000,
+            WindowType::Tumbling,
+            0,
+            String::new(),
+            "derived_transition".to_string(),
+            None,
+            None,
+            Some("derived_transition".to_string()),
+            Some("__event_count__".to_string()),
+        );
+        assert_eq!(
+            config.aggregated_labels.labels,
+            vec!["operation".to_string(), "peer_ip".to_string()]
+        );
+
+        let mut updater = create_accumulator_updater(&config).unwrap();
+        updater.update_keyed(
+            &KeyByLabelValues::new_with_labels(vec!["A".to_string(), "peer-a".to_string()]),
+            1.0,
+            1,
+        );
+        updater.update_keyed(
+            &KeyByLabelValues::new_with_labels(vec!["W".to_string(), "peer-a".to_string()]),
+            1.0,
+            2,
+        );
+        let accumulator = updater.take_accumulator();
+        let ordered = accumulator
+            .as_any()
+            .downcast_ref::<OrderedTransitionAccumulator>()
+            .unwrap();
+        assert_eq!(ordered.total_transitions(), 1);
+    }
+
+    #[test]
+    fn test_cms_with_heap_factory_routes_to_heap_accumulator_and_is_keyed() {
+        // CountMinSketchWithHeap must build a CmsWithHeapAccumulatorUpdater whose
+        // accumulator exposes the heap (get_keys), NOT a plain CMS (no heap).
+        let config = cms_heap_config(cms_heap_params_required());
+        let updater = create_accumulator_updater(&config).unwrap();
+        assert!(updater.is_keyed(), "CMS-with-heap top-k is keyed by srcip");
+
+        let acc = updater.snapshot_accumulator();
+        assert_eq!(acc.type_name(), "CountMinSketchWithHeapAccumulator");
+        assert_eq!(
+            acc.get_accumulator_type(),
+            AggregationType::CountMinSketchWithHeap
+        );
+        assert!(
+            acc.get_keys().is_some(),
+            "heap accumulator must enumerate top-k candidate keys"
+        );
+    }
+
+    #[test]
+    fn test_cms_with_heap_count_events_uses_unit_weight() {
+        // count_events (the default) → each observation contributes weight 1, so
+        // the per-key estimate is the EVENT COUNT, not the sum of sample values.
+        let config = cms_heap_config(cms_heap_params_required());
+        let mut updater = create_accumulator_updater(&config).unwrap();
+
+        let key = KeyByLabelValues::new_with_labels(vec!["10.0.0.1".to_string()]);
+        // Feed 5 events with large values; count semantics must yield ~5, not ~Σvalue.
+        for _ in 0..5 {
+            updater.update_keyed(&key, 1000.0, 0);
+        }
+        let acc = updater.take_accumulator();
+        let cms = acc
+            .as_any()
+            .downcast_ref::<CountMinSketchWithHeapAccumulator>()
+            .expect("CountMinSketchWithHeap accumulator");
+        assert_eq!(
+            cms.query_key(&key),
+            5.0,
+            "count_events should count events (5), not sum values (5000)"
+        );
+    }
+
+    #[test]
+    fn test_cms_with_heap_count_events_accepts_weighted_batch() {
+        let config = cms_heap_config(cms_heap_params_required());
+        let mut updater = create_accumulator_updater(&config).unwrap();
+        let key = KeyByLabelValues::new_with_labels(vec!["64500".to_string()]);
+
+        updater.update_keyed_batch(&key, 70_000.0, 7, 0);
+
+        let acc = updater.take_accumulator();
+        let cms = acc
+            .as_any()
+            .downcast_ref::<CountMinSketchWithHeapAccumulator>()
+            .expect("CountMinSketchWithHeap accumulator");
+        assert_eq!(
+            cms.query_key(&key),
+            7.0,
+            "a weighted COUNT batch must add its event count, not its values"
+        );
+    }
+
+    #[test]
+    fn test_cms_with_heap_count_events_false_sums_values() {
+        // count_events=false → weight is the sample value, giving SUM semantics.
+        let mut params = cms_heap_params_required();
+        params.insert("count_events".to_string(), serde_json::json!(false));
+        let config = cms_heap_config(params);
+        let mut updater = create_accumulator_updater(&config).unwrap();
+
+        let key = KeyByLabelValues::new_with_labels(vec!["10.0.0.1".to_string()]);
+        for _ in 0..5 {
+            updater.update_keyed(&key, 10.0, 0);
+        }
+        let acc = updater.take_accumulator();
+        let cms = acc
+            .as_any()
+            .downcast_ref::<CountMinSketchWithHeapAccumulator>()
+            .unwrap();
+        assert_eq!(cms.query_key(&key), 50.0, "sum of 5×10 == 50");
+    }
+
+    #[test]
+    fn test_cms_with_heap_sum_accepts_weighted_batch() {
+        let mut params = cms_heap_params_required();
+        params.insert("count_events".to_string(), serde_json::json!(false));
+        let config = cms_heap_config(params);
+        let mut updater = create_accumulator_updater(&config).unwrap();
+        let key = KeyByLabelValues::new_with_labels(vec!["64500".to_string()]);
+
+        updater.update_keyed_batch(&key, 70.0, 7, 0);
+
+        let acc = updater.take_accumulator();
+        let cms = acc
+            .as_any()
+            .downcast_ref::<CountMinSketchWithHeapAccumulator>()
+            .expect("CountMinSketchWithHeap accumulator");
+        assert_eq!(cms.query_key(&key), 70.0);
+    }
+
+    #[test]
+    fn test_cms_heap_params_reads_depth_width_heapsize() {
+        let mut params = std::collections::HashMap::new();
+        params.insert("depth".to_string(), serde_json::json!(4));
+        params.insert("width".to_string(), serde_json::json!(2048));
+        params.insert("heapsize".to_string(), serde_json::json!(40));
+        let config = cms_heap_config(params);
+        assert_eq!(cms_heap_params(&config).unwrap(), (4, 2048, 40));
+        assert!(cms_count_events(&config), "count_events defaults to true");
+    }
+
+    #[test]
+    fn test_cms_with_heap_reset_clears_state() {
+        let config = cms_heap_config(cms_heap_params_required());
+        let mut updater = create_accumulator_updater(&config).unwrap();
+        let key = KeyByLabelValues::new_with_labels(vec!["k".to_string()]);
+        for _ in 0..10 {
+            updater.update_keyed(&key, 1.0, 0);
+        }
+        updater.reset();
+        let acc = updater.take_accumulator();
+        let cms = acc
+            .as_any()
+            .downcast_ref::<CountMinSketchWithHeapAccumulator>()
+            .unwrap();
+        assert_eq!(cms.query_key(&key), 0.0, "reset must clear the sketch");
+        assert!(cms.get_topk_keys().is_empty(), "reset must clear the heap");
+    }
+}
+#[test]
+fn print_workload_planner_memory_model_constants() {
+    println!(
+        "key_wrapper_bytes={}",
+        std::mem::size_of::<KeyByLabelValues>()
+    );
+    println!("hll_fixed_bytes={}", std::mem::size_of::<HllAccumulator>());
+    println!(
+        "cms_fixed_bytes={}",
+        std::mem::size_of::<CountMinSketchAccumulator>()
+    );
+    println!(
+        "cms_heap_fixed_bytes={}",
+        std::mem::size_of::<CountMinSketchWithHeapAccumulator>()
+    );
+    println!(
+        "multiple_sum_fixed_bytes={}",
+        std::mem::size_of::<MultipleSumAccumulator>()
+    );
+    println!(
+        "set_fixed_bytes={}",
+        std::mem::size_of::<SetAggregatorAccumulator>()
+    );
+    println!(
+        "delta_set_fixed_bytes={}",
+        std::mem::size_of::<DeltaSetAggregatorAccumulator>()
+    );
+}

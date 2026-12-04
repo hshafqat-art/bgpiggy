@@ -1,0 +1,281 @@
+name: bgp_main_w1_core_v1
+version: 1
+collector: rrc00
+trace:
+  source: RIPE RIS updates
+  start: '2024-01-02 00:00:00'
+  publish_interval_ms: 300000
+  warmup_hours: 0
+  measurement_hours: 6
+supported_rollups_ms:
+- 60000
+- 300000
+- 900000
+- 3600000
+- 21600000
+- 86400000
+evaluation:
+  continuous_ingest: true
+  execute_at_declared_cadence: true
+  dashboard_copies: 4
+  resource_profiles: 4
+  max_panes_per_query: 32
+queries:
+- id: q001
+  title: Total updates for a monitored prefix (rolling 1 hour)
+  class: w1_core
+  workload_class: w1_core
+  operational_use: Prefix activity tile
+  profile_scope: prefix
+  slot: 1
+  range_ms: 3600000
+  cadence_ms: 60000
+  latency_slo_ms: 500
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w1_authoritative_queries.json#q001
+  sql: SELECT count(*) AS total_updates FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02
+    00:00:00' AND timestamp < '2024-01-03 00:00:00'
+- id: q003
+  title: Hourly update volume for a monitored prefix (rolling 6 hours)
+  class: w1_core
+  workload_class: w1_core
+  operational_use: Prefix activity time series
+  profile_scope: prefix
+  slot: 2
+  range_ms: 21600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: exact
+  retention_ms: 21900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+    timestamp_columns:
+    - 0
+    drop_zero_score_rows: true
+    zero_score_column: 1
+  source_query: workloads/paper/sources/w1_authoritative_queries.json#q003
+  sql: SELECT toStartOfHour(timestamp) AS hour, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND
+    timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY hour ORDER BY hour
+- id: q007
+  title: Top prefixes received from a monitored peer (rolling 1 hour)
+  class: w1_core
+  workload_class: w1_core
+  operational_use: Peer route-volume ranking
+  profile_scope: peer_asn
+  slot: 3
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w1_authoritative_queries.json#q007
+  sql: SELECT prefix, count(*) AS updates FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02
+    00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY prefix ORDER BY updates DESC LIMIT 20
+- id: q010
+  title: Top peer ASNs carrying a monitored prefix (rolling 1 hour)
+  class: w1_core
+  workload_class: w1_core
+  operational_use: Neighbor visibility for a prefix
+  profile_scope: prefix
+  slot: 4
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w1_authoritative_queries.json#q010
+  sql: SELECT peer_asn, count(*) AS updates FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02
+    00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY peer_asn ORDER BY updates DESC LIMIT 25
+- id: q011
+  title: Distinct peers carrying a monitored prefix (rolling 6 hours)
+  class: w1_core
+  workload_class: w1_core
+  operational_use: Prefix visibility across peers
+  profile_scope: prefix
+  slot: 5
+  range_ms: 21600000
+  cadence_ms: 900000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 22500000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w1_authoritative_queries.json#q011
+  sql: SELECT uniqExact(peer_ip) AS distinct_peers FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp
+    >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'
+- id: q026
+  title: Highest-churn prefixes received from a monitored peer (rolling 1 hour)
+  class: w1_core
+  workload_class: w1_core
+  operational_use: Peer-scoped flap detection
+  profile_scope: peer_asn
+  slot: 6
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w1_authoritative_queries.json#q026
+  sql: SELECT prefix, count(*) AS total_events,        countIf(operation = 'A') AS announcements,        countIf(operation
+    = 'W') AS withdrawals FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00'
+    AND timestamp < '2024-01-03 00:00:00' GROUP BY prefix HAVING withdrawals > 5 AND announcements > 5 ORDER BY
+    total_events DESC LIMIT 30
+- id: q027
+  title: Peers withdrawing a monitored prefix (rolling 6 hours)
+  class: w1_core
+  workload_class: w1_core
+  operational_use: Withdrawal-source diagnosis
+  profile_scope: prefix
+  slot: 7
+  range_ms: 21600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: approx_topk
+  retention_ms: 21900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    - 1
+    score_column: 2
+    ip_columns:
+    - 0
+  source_query: workloads/paper/sources/w1_authoritative_queries.json#q027
+  sql: SELECT peer_ip, peer_asn,        countIf(operation = 'W') AS withdrawals,        count(*) AS total FROM bgp.bgp_updates
+    WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP
+    BY peer_ip, peer_asn ORDER BY withdrawals DESC LIMIT 25
+- id: q034
+  title: MED distribution from a monitored peer (rolling 1 hour)
+  class: w1_core
+  workload_class: w1_core
+  operational_use: Neighbor policy/MED diagnosis
+  profile_scope: peer_asn
+  slot: 8
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w1_authoritative_queries.json#q034
+  sql: SELECT med, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02
+    00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY med ORDER BY cnt DESC LIMIT 30
+- id: q054
+  title: First/last-seen peers for a monitored prefix (rolling 1 hour)
+  class: w1_core
+  workload_class: w1_core
+  operational_use: Peer visibility change detection
+  profile_scope: prefix
+  slot: 9
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact_topk
+    key_columns:
+    - 0
+    score_column: 3
+    timestamp_columns:
+    - 1
+    - 2
+    ip_columns:
+    - 0
+  source_query: workloads/paper/sources/w1_authoritative_queries.json#q054
+  sql: SELECT peer_ip, min(timestamp) AS first_seen, max(timestamp) AS last_seen, count(*) AS total_updates FROM
+    bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03
+    00:00:00' GROUP BY peer_ip ORDER BY total_updates DESC LIMIT 30
+- id: q029
+  title: Most common community sets from a monitored peer (rolling 1 hour)
+  class: w1_core
+  workload_class: w1_core
+  operational_use: BGP community usage monitoring
+  profile_scope: peer_asn
+  slot: 10
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w1_authoritative_queries.json#q029
+  sql: SELECT communities, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02
+    00:00:00' AND timestamp < '2024-01-03 00:00:00'   AND communities != '' GROUP BY communities ORDER BY cnt DESC
+    LIMIT 30
+- id: q095
+  title: Prefix announcement/withdrawal churn from a monitored peer (rolling 1 hour)
+  class: w1_core
+  workload_class: w1_core
+  operational_use: Peer-scoped prefix churn diagnosis
+  profile_scope: peer_asn
+  slot: 11
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 3
+  source_query: workloads/paper/sources/w1_authoritative_queries.json#q095
+  sql: SELECT prefix,        countIf(operation = 'A') AS announcements,        countIf(operation = 'W') AS withdrawals,        count(*)
+    AS total FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp
+    < '2024-01-03 00:00:00' GROUP BY prefix ORDER BY total DESC LIMIT 30
+- id: q002
+  title: Announcement/withdrawal split for a monitored prefix (rolling 1 hour)
+  class: w1_core
+  workload_class: w1_core
+  operational_use: Announcement-versus-withdrawal tile
+  profile_scope: prefix
+  slot: 12
+  range_ms: 3600000
+  cadence_ms: 60000
+  latency_slo_ms: 500
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w1_authoritative_queries.json#q002
+  sql: SELECT operation, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02
+    00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY operation ORDER BY cnt DESC

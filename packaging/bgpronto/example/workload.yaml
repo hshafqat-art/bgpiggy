@@ -1,0 +1,58 @@
+tables:
+  - name: bgp_updates
+    time_column: timestamp
+    value_columns: []
+    metadata_columns:
+      - operation
+      - timestamp
+      - peer_ip
+      - peer_asn
+      - prefix
+      - as_path
+      - origin
+      - next_hop
+      - local_pref
+      - med
+      - communities
+      - atomic
+      - aggr_asn
+      - aggr_ip
+      - collector
+      - source_file
+
+query_groups:
+  - id: 1
+    repetition_delay_ms: 300000
+    controller_options:
+      accuracy_sla: 0.95
+      latency_sla: 100.0
+    queries:
+      - |
+        SELECT prefix, count(*) AS update_count
+        FROM bgp_updates
+        WHERE collector = 'rrc03'
+          AND timestamp >= '2010-02-27 16:00:00'
+          AND timestamp < '2010-02-27 16:05:00'
+        GROUP BY prefix
+        ORDER BY update_count DESC, prefix ASC
+        LIMIT 10;
+
+      - |
+        SELECT peer_asn, count(*) AS update_count
+        FROM bgp_updates
+        WHERE collector = 'rrc03'
+          AND timestamp >= '2010-02-27 16:00:00'
+          AND timestamp < '2010-02-27 16:05:00'
+        GROUP BY peer_asn
+        ORDER BY update_count DESC, peer_asn ASC
+        LIMIT 10;
+
+      - |
+        SELECT operation, count(*) AS update_count
+        FROM bgp_updates
+        WHERE collector = 'rrc03'
+          AND timestamp >= '2010-02-27 16:00:00'
+          AND timestamp < '2010-02-27 16:05:00'
+        GROUP BY operation
+        ORDER BY operation ASC;
+

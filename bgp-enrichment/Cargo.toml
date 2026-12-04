@@ -1,0 +1,11 @@
+[package]
+name = "bgp_enrichment"
+version.workspace = true
+edition.workspace = true
+description = "Reusable BGP-specific enrichment operators for BGPSketch"
+license = "MIT"
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+

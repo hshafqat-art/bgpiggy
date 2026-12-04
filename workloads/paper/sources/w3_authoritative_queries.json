@@ -1,0 +1,102 @@
+[
+  {
+    "id": "q028",
+    "family": "stateful_composed",
+    "sql": "SELECT DISTINCT w.prefix FROM bgp.bgp_updates AS w WHERE w.collector = 'rrc00'   AND w.operation = 'W'   AND w.timestamp >= '2024-01-05 09:00:00' AND w.timestamp < '2024-01-05 10:00:00'   AND w.prefix NOT IN (     SELECT prefix FROM bgp.bgp_updates     WHERE collector = 'rrc00'       AND operation = 'A'       AND timestamp >= '2024-01-05 09:00:00' AND timestamp < '2024-01-05 10:00:00'   ) LIMIT 100"
+  },
+  {
+    "id": "q078",
+    "family": "stateful_composed",
+    "sql": "SELECT update_count, count(*) AS num_prefixes FROM (   SELECT prefix, count(*) AS update_count   FROM bgp.bgp_updates   WHERE collector = 'rrc00'     AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'   GROUP BY prefix ) GROUP BY update_count ORDER BY update_count"
+  },
+  {
+    "id": "q083",
+    "family": "stateful_composed",
+    "sql": "SELECT prefix, count(*) AS withdrawals FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'W'   AND prefix IN (     SELECT DISTINCT prefix FROM bgp.bgp_updates     WHERE collector = 'rrc00' AND operation = 'A'       AND match(as_path, '(^| )7018$')       AND timestamp >= '2024-01-27 20:00:00' AND timestamp < '2024-01-27 21:00:00'   )   AND timestamp >= '2024-01-27 20:00:00' AND timestamp < '2024-01-27 21:00:00' GROUP BY prefix ORDER BY withdrawals DESC"
+  },
+  {
+    "id": "q087",
+    "family": "stateful_composed",
+    "sql": "SELECT operation, count(*) AS cnt, round(count(*) * 100.0 / sum(count(*)) OVER (), 2) AS pct FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-02-01 00:00:00' GROUP BY operation"
+  },
+  {
+    "id": "q089",
+    "family": "stateful_composed",
+    "sql": "SELECT prefix, count(*) AS withdrawal_events FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'W'   AND timestamp >= '2024-01-31 00:00:00' AND timestamp < '2024-02-01 00:00:00'   AND prefix NOT IN (     SELECT prefix FROM bgp.bgp_updates     WHERE collector = 'rrc00' AND operation = 'A'       AND timestamp >= '2024-01-31 00:00:00' AND timestamp < '2024-02-01 00:00:00'   ) GROUP BY prefix ORDER BY withdrawal_events DESC LIMIT 30"
+  },
+  {
+    "id": "q099",
+    "family": "stateful_composed",
+    "sql": "SELECT prefix FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-21 00:00:00' AND timestamp < '2024-01-22 00:00:00' GROUP BY prefix HAVING count(*) = 1 LIMIT 100"
+  },
+  {
+    "id": "q113",
+    "family": "stateful_composed",
+    "sql": "SELECT peer_ip, count(*) AS withdrawal_cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-29 00:00:00' AND timestamp < '2024-01-30 00:00:00' GROUP BY peer_ip HAVING countIf(operation = 'A') = 0 AND countIf(operation = 'W') > 0 ORDER BY withdrawal_cnt DESC LIMIT 20"
+  },
+  {
+    "id": "q114",
+    "family": "stateful_composed",
+    "sql": "SELECT peer_ip, quantile(0.5)(gap) AS median_gap_seconds FROM (   SELECT peer_ip, timestamp,          dateDiff('second', lagInFrame(timestamp) OVER (PARTITION BY peer_ip ORDER BY timestamp), timestamp) AS gap   FROM bgp.bgp_updates   WHERE collector = 'rrc00'     AND timestamp < '2024-01-08 00:00:00' ) WHERE timestamp >= '2024-01-07 00:00:00' AND timestamp < '2024-01-08 00:00:00'   AND gap > 0 GROUP BY peer_ip ORDER BY median_gap_seconds LIMIT 30"
+  },
+  {
+    "id": "q128",
+    "family": "stateful_composed",
+    "sql": "SELECT peer_ip,        countIf(operation = 'W') AS withdrawals,        countIf(operation = 'A') AS announcements,        countIf(operation = 'W') / greatest(countIf(operation = 'A'), 1) AS ratio FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-15 00:00:00' AND timestamp < '2024-01-16 00:00:00' GROUP BY peer_ip HAVING announcements + withdrawals > 20 ORDER BY ratio DESC LIMIT 20"
+  },
+  {
+    "id": "q129",
+    "family": "stateful_composed",
+    "sql": "SELECT splitByChar(' ', as_path)[-1] AS origin_as, communities, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND communities != ''   AND timestamp >= '2024-01-10 00:00:00' AND timestamp < '2024-01-11 00:00:00'   AND splitByChar(' ', as_path)[-1] IN (     SELECT splitByChar(' ', as_path)[-1] FROM bgp.bgp_updates     WHERE collector = 'rrc00' AND operation = 'A'       AND timestamp >= '2024-01-10 00:00:00' AND timestamp < '2024-01-11 00:00:00'     GROUP BY splitByChar(' ', as_path)[-1] ORDER BY count(*) DESC LIMIT 5   ) GROUP BY origin_as, communities ORDER BY origin_as, cnt DESC"
+  },
+  {
+    "id": "q133",
+    "family": "stateful_composed",
+    "sql": "SELECT toStartOfWeek(timestamp) AS week_start, count(*) AS moas_prefix_count FROM (   SELECT toStartOfWeek(timestamp) AS timestamp, prefix, uniqExact(splitByChar(' ', as_path)[-1]) AS origins   FROM bgp.bgp_updates   WHERE collector = 'rrc00'     AND operation = 'A'     AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-02-01 00:00:00'   GROUP BY timestamp, prefix   HAVING origins > 1 ) GROUP BY week_start ORDER BY week_start"
+  },
+  {
+    "id": "q139",
+    "family": "stateful_composed",
+    "sql": "SELECT prefix, argMax(operation, timestamp) AS last_operation, max(timestamp) AS last_seen FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-05 00:00:00' AND timestamp < '2024-01-06 00:00:00' GROUP BY prefix LIMIT 200"
+  },
+  {
+    "id": "q140",
+    "family": "stateful_composed",
+    "sql": "SELECT prefix, argMax(as_path, timestamp) AS latest_path FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-08 00:00:00' AND timestamp < '2024-01-08 06:00:00' GROUP BY prefix LIMIT 200"
+  },
+  {
+    "id": "q141",
+    "family": "stateful_composed",
+    "sql": "SELECT peer_ip FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-22 00:00:00' AND timestamp < '2024-01-22 12:00:00' GROUP BY peer_ip HAVING peer_ip NOT IN (   SELECT DISTINCT peer_ip FROM bgp.bgp_updates   WHERE collector = 'rrc00'     AND timestamp >= '2024-01-22 12:00:00' AND timestamp < '2024-01-23 00:00:00' ) LIMIT 30"
+  },
+  {
+    "id": "q142",
+    "family": "stateful_composed",
+    "sql": "SELECT DISTINCT prefix FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-08 00:00:00' AND timestamp < '2024-01-15 00:00:00'   AND prefix NOT IN (     SELECT DISTINCT prefix FROM bgp.bgp_updates     WHERE collector = 'rrc00'       AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-01-08 00:00:00'   ) LIMIT 100"
+  },
+  {
+    "id": "q143",
+    "family": "stateful_composed",
+    "sql": "SELECT DISTINCT prefix FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-01-08 00:00:00'   AND prefix NOT IN (     SELECT DISTINCT prefix FROM bgp.bgp_updates     WHERE collector = 'rrc00'       AND timestamp >= '2024-01-08 00:00:00' AND timestamp < '2024-01-15 00:00:00'   ) LIMIT 100"
+  },
+  {
+    "id": "q156",
+    "family": "stateful_composed",
+    "sql": "SELECT peer_asn, count(*) AS cnt, round(count(*) * 100.0 / sum(count(*)) OVER (), 2) AS pct_of_day FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-06 00:00:00' AND timestamp < '2024-01-07 00:00:00' GROUP BY peer_asn ORDER BY cnt DESC LIMIT 5"
+  },
+  {
+    "id": "q188",
+    "family": "stateful_composed",
+    "sql": "SELECT hour, prefix, cnt, rnk FROM (   SELECT toStartOfHour(timestamp) AS hour, prefix, count(*) AS cnt,          row_number() OVER (PARTITION BY toStartOfHour(timestamp) ORDER BY count(*) DESC) AS rnk   FROM bgp.bgp_updates   WHERE collector = 'rrc00'     AND timestamp >= '2024-01-11 00:00:00' AND timestamp < '2024-01-12 00:00:00'   GROUP BY hour, prefix ) WHERE rnk <= 5 ORDER BY hour, rnk"
+  },
+  {
+    "id": "q191",
+    "family": "stateful_composed",
+    "sql": "SELECT peer_asn, cnt, sum(cnt) OVER (ORDER BY cnt DESC) AS running_total FROM (   SELECT peer_asn, count(*) AS cnt   FROM bgp.bgp_updates   WHERE collector = 'rrc00'     AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-02-01 00:00:00'   GROUP BY peer_asn ) ORDER BY cnt DESC LIMIT 40"
+  },
+  {
+    "id": "q201",
+    "family": "stateful_composed",
+    "sql": "SELECT     peer_ip,     countIf(         previous_origin_asn != ''         AND previous_origin_asn != origin_asn     ) AS origin_changes FROM (     SELECT         peer_ip,         prefix,         splitByChar(' ', as_path)[-1] AS origin_asn,         lagInFrame(splitByChar(' ', as_path)[-1])             OVER (                 PARTITION BY peer_ip, prefix                 ORDER BY timestamp             ) AS previous_origin_asn     FROM bgp.bgp_updates     WHERE collector = 'rrc00'       AND operation = 'A'       AND timestamp >= '2024-01-10 00:00:00' AND timestamp < '2024-01-11 00:00:00' ) GROUP BY peer_ip ORDER BY origin_changes DESC LIMIT 20"
+  }
+]

@@ -1,0 +1,122 @@
+[
+  {
+    "id": "q009",
+    "family": "bgp_derived",
+    "question": "q009",
+    "sql": "SELECT splitByChar(' ', as_path)[-1] AS origin_as, count(*) AS announcements FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY origin_as ORDER BY announcements DESC LIMIT 20"
+  },
+  {
+    "id": "q017",
+    "family": "bgp_derived",
+    "question": "q017",
+    "sql": "SELECT count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'   AND has(splitByChar(' ', as_path), '174')"
+  },
+  {
+    "id": "q019",
+    "family": "bgp_derived",
+    "question": "q019",
+    "sql": "SELECT count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND match(as_path, '(^| )13335$')   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'"
+  },
+  {
+    "id": "q022",
+    "family": "bgp_derived",
+    "question": "q022",
+    "sql": "SELECT prefix, uniqExact(splitByChar(' ', as_path)[-1]) AS distinct_origins FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY prefix HAVING distinct_origins > 1 ORDER BY distinct_origins DESC LIMIT 50"
+  },
+  {
+    "id": "q033",
+    "family": "bgp_derived",
+    "question": "q033",
+    "sql": "SELECT length(splitByChar(' ', communities)) AS community_count, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'   AND communities != '' GROUP BY community_count ORDER BY community_count"
+  },
+  {
+    "id": "q035",
+    "family": "bgp_derived",
+    "question": "q035",
+    "sql": "SELECT splitByChar(' ', as_path)[-1] AS origin_as, avg(toFloat64OrZero(toString(med))) AS avg_med, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY origin_as HAVING cnt > 10 ORDER BY avg_med DESC LIMIT 25"
+  },
+  {
+    "id": "q044",
+    "family": "bgp_derived",
+    "question": "q044",
+    "sql": "SELECT splitByChar('/', prefix)[2] AS prefix_len, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY prefix_len ORDER BY toUInt8OrZero(prefix_len)"
+  },
+  {
+    "id": "q045",
+    "family": "bgp_derived",
+    "question": "q045",
+    "sql": "SELECT count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'   AND toUInt8OrZero(splitByChar('/', prefix)[2]) >= 24   AND NOT match(prefix, ':')"
+  },
+  {
+    "id": "q047",
+    "family": "bgp_derived",
+    "question": "q047",
+    "sql": "SELECT splitByChar('/', prefix)[2] AS prefix_len, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND match(prefix, ':')   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY prefix_len ORDER BY toUInt8OrZero(prefix_len)"
+  },
+  {
+    "id": "q067",
+    "family": "bgp_derived",
+    "question": "q067",
+    "sql": "SELECT arrayJoin(arrayZip(          arraySlice(splitByChar(' ', as_path), 1, length(splitByChar(' ', as_path)) - 1),          arraySlice(splitByChar(' ', as_path), 2, length(splitByChar(' ', as_path)) - 1)        )) AS as_edge,        count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'   AND length(splitByChar(' ', as_path)) > 1 GROUP BY as_edge ORDER BY cnt DESC LIMIT 50"
+  },
+  {
+    "id": "q068",
+    "family": "bgp_derived",
+    "question": "q068",
+    "sql": "SELECT splitByChar(' ', as_path)[1] AS first_hop_asn, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY first_hop_asn ORDER BY cnt DESC LIMIT 25"
+  },
+  {
+    "id": "q069",
+    "family": "bgp_derived",
+    "question": "q069",
+    "sql": "SELECT   countIf(splitByChar(' ', as_path)[-1] = origin) AS matching,   countIf(splitByChar(' ', as_path)[-1] != origin) AS mismatched FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'"
+  },
+  {
+    "id": "q072",
+    "family": "bgp_derived",
+    "question": "q072",
+    "sql": "SELECT   quantile(0.5)(length(splitByChar(' ', as_path))) AS median_len,   quantile(0.95)(length(splitByChar(' ', as_path))) AS p95_len,   max(length(splitByChar(' ', as_path))) AS max_len FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'"
+  },
+  {
+    "id": "q091",
+    "family": "bgp_derived",
+    "question": "q091",
+    "sql": "SELECT length(splitByChar(' ', as_path)) AS path_len,        avg(toFloat64OrZero(toString(med))) AS avg_med,        count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY path_len ORDER BY path_len"
+  },
+  {
+    "id": "q096",
+    "family": "bgp_derived",
+    "question": "q096",
+    "sql": "SELECT uniqExact(splitByChar(' ', as_path)[-1]) AS distinct_origin_asns FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'"
+  },
+  {
+    "id": "q101",
+    "family": "bgp_derived",
+    "question": "q101",
+    "sql": "SELECT arrayJoin(splitByChar(' ', as_path)) AS asn, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY asn ORDER BY cnt DESC LIMIT 40"
+  },
+  {
+    "id": "q115",
+    "family": "bgp_derived",
+    "question": "q115",
+    "sql": "SELECT splitByChar(' ', as_path)[-1] AS origin_as, count(*) AS announcements, uniqExact(prefix) AS distinct_prefixes FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY origin_as ORDER BY announcements DESC LIMIT 30"
+  },
+  {
+    "id": "q146",
+    "family": "bgp_derived",
+    "question": "q146",
+    "sql": "SELECT splitByChar('.', prefix)[1] || '.' || splitByChar('.', prefix)[2] || '.0.0/16' AS supernet,        count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND NOT match(prefix, ':')   AND toUInt8OrZero(splitByChar('/', prefix)[2]) >= 16   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY supernet ORDER BY cnt DESC LIMIT 25"
+  },
+  {
+    "id": "q169",
+    "family": "bgp_derived",
+    "question": "q169",
+    "sql": "SELECT toUInt16OrZero(splitByChar('.', prefix)[1]) AS first_octet, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND NOT match(prefix, ':')   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00' GROUP BY first_octet ORDER BY first_octet"
+  },
+  {
+    "id": "q174",
+    "family": "bgp_derived",
+    "question": "q174",
+    "sql": "SELECT arraySlice(splitByChar(' ', as_path), 1, 2) AS first_two_hops, count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'   AND length(splitByChar(' ', as_path)) >= 2 GROUP BY first_two_hops ORDER BY cnt DESC LIMIT 25"
+  }
+]

@@ -1,0 +1,22 @@
+# QueryEngine Rust Docker Compose Template
+# This template is rendered with Jinja2 to generate the final docker-compose.yml
+
+version: '3.8'
+
+services:
+  queryengine-rust:
+    image: sketchdb-queryengine-rust:latest
+    container_name: {{ container_name }}
+    environment:
+      - RUST_LOG={{ log_level }}
+      - RUST_BACKTRACE=1
+    ports:
+      - "{{ http_port }}:8088"
+    network_mode: "host"
+    volumes:
+      # Mount output directory for experiment results
+      - "{{ experiment_output_dir }}:/app/outputs"
+      # Mount controller output directory for configuration files (read-only)
+      - "{{ controller_remote_output_dir }}:/app/controller_output:ro"
+    command: ["--config-file", "/app/outputs/engine_config.yaml"]
+    restart: no

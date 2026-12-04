@@ -1,0 +1,266 @@
+name: bgp_main_w2_stateless_v1
+version: 1
+collector: rrc00
+trace:
+  source: RIPE RIS updates
+  start: '2024-01-02 00:00:00'
+  publish_interval_ms: 300000
+  warmup_hours: 0
+  measurement_hours: 6
+supported_rollups_ms:
+- 60000
+- 300000
+- 900000
+- 3600000
+- 21600000
+- 86400000
+evaluation:
+  continuous_ingest: true
+  execute_at_declared_cadence: true
+  dashboard_copies: 4
+  resource_profiles: 4
+  max_panes_per_query: 32
+queries:
+- id: q009
+  title: Top derived origin ASNs from a monitored peer (rolling 1 hour)
+  class: w2_stateless
+  workload_class: w2_stateless
+  operational_use: Neighbor origin ranking
+  profile_scope: peer_asn
+  slot: 1
+  range_ms: 3600000
+  cadence_ms: 60000
+  latency_slo_ms: 500
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w2_authoritative_queries.json#q009
+  sql: SELECT splitByChar(' ', as_path)[-1] AS origin_as, count(*) AS announcements FROM bgp.bgp_updates WHERE collector
+    = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'
+    GROUP BY origin_as ORDER BY announcements DESC LIMIT 20
+- id: q017
+  title: Updates whose derived AS path contains a monitored ASN (rolling 6 hours)
+  class: w2_stateless
+  workload_class: w2_stateless
+  operational_use: AS-path presence monitoring
+  profile_scope: path_asn_parameter
+  slot: 2
+  range_ms: 21600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: exact
+  retention_ms: 21900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w2_authoritative_queries.json#q017
+  sql: SELECT count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00'
+    AND timestamp < '2024-01-03 00:00:00'   AND has(splitByChar(' ', as_path), '__RESOURCE_ASN__')
+- id: q019
+  title: Announcements with a monitored derived origin ASN (rolling 1 hour)
+  class: w2_stateless
+  workload_class: w2_stateless
+  operational_use: Origin-specific announcement counter
+  profile_scope: origin_asn_parameter
+  slot: 3
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w2_authoritative_queries.json#q019
+  sql: SELECT count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND match(as_path,
+    '(^| )__RESOURCE_ASN__$')   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'
+- id: q033
+  title: Derived community-count distribution from a monitored peer (rolling 1 hour)
+  class: w2_stateless
+  workload_class: w2_stateless
+  operational_use: Community-complexity distribution
+  profile_scope: peer_asn
+  slot: 4
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w2_authoritative_queries.json#q033
+  sql: SELECT length(splitByChar(' ', communities)) AS community_count, count(*) AS cnt FROM bgp.bgp_updates WHERE
+    collector = 'rrc00'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'   AND communities
+    != '' GROUP BY community_count ORDER BY community_count
+- id: q035
+  title: Average MED by derived origin from a monitored peer (rolling 6 hours)
+  class: w2_stateless
+  workload_class: w2_stateless
+  operational_use: MED policy by derived origin
+  profile_scope: peer_asn
+  slot: 5
+  range_ms: 21600000
+  cadence_ms: 900000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 22500000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact_topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w2_authoritative_queries.json#q035
+  sql: SELECT splitByChar(' ', as_path)[-1] AS origin_as, avg(toFloat64OrZero(toString(med))) AS avg_med, count(*)
+    AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00'
+    AND timestamp < '2024-01-03 00:00:00' GROUP BY origin_as HAVING cnt > 10 ORDER BY avg_med DESC LIMIT 25
+- id: q045
+  title: Long IPv4 announcements from a monitored peer (rolling 1 hour)
+  class: w2_stateless
+  workload_class: w2_stateless
+  operational_use: Long-prefix filtering monitor
+  profile_scope: peer_asn
+  slot: 6
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w2_authoritative_queries.json#q045
+  sql: SELECT count(*) AS cnt FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp
+    >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'   AND toUInt8OrZero(splitByChar('/', prefix)[2])
+    >= 24   AND NOT match(prefix, ':')
+- id: q047
+  title: IPv6 prefix-length distribution from a monitored peer (rolling 6 hours)
+  class: w2_stateless
+  workload_class: w2_stateless
+  operational_use: IPv6 prefix-length distribution
+  profile_scope: peer_asn
+  slot: 7
+  range_ms: 21600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 21900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w2_authoritative_queries.json#q047
+  sql: SELECT splitByChar('/', prefix)[2] AS prefix_len, count(*) AS cnt FROM bgp.bgp_updates WHERE collector =
+    'rrc00'   AND operation = 'A'   AND match(prefix, ':')   AND timestamp >= '2024-01-02 00:00:00' AND timestamp
+    < '2024-01-03 00:00:00' GROUP BY prefix_len ORDER BY toUInt8OrZero(prefix_len)
+- id: q068
+  title: Derived first-hop ASNs for a monitored prefix (rolling 1 hour)
+  class: w2_stateless
+  workload_class: w2_stateless
+  operational_use: First-hop path diagnosis
+  profile_scope: prefix
+  slot: 8
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w2_authoritative_queries.json#q068
+  sql: SELECT splitByChar(' ', as_path)[1] AS first_hop_asn, count(*) AS cnt FROM bgp.bgp_updates WHERE collector
+    = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'
+    GROUP BY first_hop_asn ORDER BY cnt DESC LIMIT 25
+- id: q096
+  title: Distinct derived origin ASNs from a monitored peer (rolling 1 hour)
+  class: w2_stateless
+  workload_class: w2_stateless
+  operational_use: Origin diversity tile
+  profile_scope: peer_asn
+  slot: 9
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 750
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact
+  source_query: workloads/paper/sources/w2_authoritative_queries.json#q096
+  sql: SELECT uniqExact(splitByChar(' ', as_path)[-1]) AS distinct_origin_asns FROM bgp.bgp_updates WHERE collector
+    = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'
+- id: q101
+  title: ASNs appearing in paths for a monitored prefix (rolling 1 hour)
+  class: w2_stateless
+  workload_class: w2_stateless
+  operational_use: AS-path membership ranking
+  profile_scope: prefix
+  slot: 10
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w2_authoritative_queries.json#q101
+  sql: SELECT arrayJoin(splitByChar(' ', as_path)) AS asn, count(*) AS cnt FROM bgp.bgp_updates WHERE collector
+    = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03 00:00:00'
+    GROUP BY asn ORDER BY cnt DESC LIMIT 40
+- id: q115
+  title: Derived origins and distinct prefixes from a monitored peer (rolling 1 hour)
+  class: w2_stateless
+  workload_class: w2_stateless
+  operational_use: Origin and prefix diversity ranking
+  profile_scope: peer_asn
+  slot: 11
+  range_ms: 3600000
+  cadence_ms: 300000
+  latency_slo_ms: 1000
+  accuracy: exact
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: exact_topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w2_authoritative_queries.json#q115
+  sql: SELECT splitByChar(' ', as_path)[-1] AS origin_as, count(*) AS announcements, uniqExact(prefix) AS distinct_prefixes
+    FROM bgp.bgp_updates WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00'
+    AND timestamp < '2024-01-03 00:00:00' GROUP BY origin_as ORDER BY announcements DESC LIMIT 30
+- id: q174
+  title: Derived first-two-hop paths for a monitored prefix (rolling 1 hour)
+  class: w2_stateless
+  workload_class: w2_stateless
+  operational_use: Ingress path-pair ranking
+  profile_scope: prefix
+  slot: 12
+  range_ms: 3600000
+  cadence_ms: 60000
+  latency_slo_ms: 500
+  accuracy: approx_topk
+  retention_ms: 3900000
+  max_panes_per_query: 32
+  comparison:
+    kind: topk
+    key_columns:
+    - 0
+    score_column: 1
+  source_query: workloads/paper/sources/w2_authoritative_queries.json#q174
+  sql: SELECT arraySlice(splitByChar(' ', as_path), 1, 2) AS first_two_hops, count(*) AS cnt FROM bgp.bgp_updates
+    WHERE collector = 'rrc00'   AND operation = 'A'   AND timestamp >= '2024-01-02 00:00:00' AND timestamp < '2024-01-03
+    00:00:00'   AND length(splitByChar(' ', as_path)) >= 2 GROUP BY first_two_hops ORDER BY cnt DESC LIMIT 25

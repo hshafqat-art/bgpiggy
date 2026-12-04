@@ -1,0 +1,191 @@
+workload_name: bgpsketch_eval_W_mixed
+source_workload: local_experiments/bgp_jan2024_rrc00_200_query_workload.yaml
+collector: rrc00
+month: 2024-01
+table: bgp.bgp_updates
+evaluation_role: W_mixed
+description: Headline mixed workload for the month-scale run. It includes ordinary summaries, expensive state, enrichment,
+  AS-edge fanout, residual/multi-aggregate queries, and known memory-heavy queries.
+recommended_horizons:
+- 1 hour
+- 1 day
+- 3 days
+- 1 week
+- 1 month
+selection_policy: Semantic 20-query workload chosen from planned BGPBench queries; not a contiguous query-ID batch.
+queries:
+- id: q001
+  title: Total update volume on a single day
+  analyst_question: How many total BGP updates did rrc00 receive on Jan 3, 2024?
+  window: 1 day
+  sql: "SELECT count(*) AS total_updates\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND timestamp >= '2024-01-05\
+    \ 00:00:00' AND timestamp < '2024-01-06 00:00:00';\n"
+  evaluation_window: 1 day
+- id: q003
+  title: Hourly update volume across a full day
+  analyst_question: How does update volume change hour by hour on Jan 5, 2024?
+  window: 1 day
+  sql: "SELECT toStartOfHour(timestamp) AS hour, count(*) AS cnt\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND timestamp\
+    \ >= '2024-01-05 00:00:00' AND timestamp < '2024-01-06 00:00:00'\nGROUP BY hour\nORDER BY hour;\n"
+  evaluation_window: 1 day
+  derivation_tags:
+  - timestamp_hour_bucket
+- id: q007
+  title: Top 20 most-updated prefixes (1 hour)
+  analyst_question: Which prefixes received the most updates between 09:00 and 10:00 on Jan 5?
+  window: 1 hour
+  sql: "SELECT prefix, count(*) AS updates\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND timestamp >= '2024-01-05\
+    \ 09:00:00' AND timestamp < '2024-01-05 10:00:00'\nGROUP BY prefix\nORDER BY updates DESC\nLIMIT 20;\n"
+  evaluation_window: 1 hour
+- id: q009
+  title: Top origin ASNs by announcement count (1 day)
+  analyst_question: Which origin ASNs announced the most prefixes on Jan 12?
+  window: 1 day
+  sql: "SELECT splitByChar(' ', as_path)[-1] AS origin_as, count(*) AS announcements\nFROM bgp.bgp_updates\nWHERE collector\
+    \ = 'rrc00'\n  AND operation = 'A'\n  AND timestamp >= '2024-01-05 00:00:00' AND timestamp < '2024-01-06 00:00:00'\nGROUP\
+    \ BY origin_as\nORDER BY announcements DESC\nLIMIT 20;\n"
+  evaluation_window: 1 day
+  derivation_tags:
+  - origin_as_last_token
+- id: q012
+  title: Distinct prefixes seen per day (1 month)
+  analyst_question: How many distinct prefixes were seen each day in the 1 month evaluation window?
+  window: 1 month
+  sql: "SELECT toDate(timestamp) AS day, uniqExact(prefix) AS distinct_prefixes\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n\
+    \  AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-02-01 00:00:00'\nGROUP BY day\nORDER BY day;\n"
+  evaluation_window: 1 month
+  derivation_tags:
+  - timestamp_day_bucket
+- id: q013
+  title: Average AS path length by day (1 week)
+  analyst_question: How does average AS path length trend across the first week of January?
+  window: 1 week
+  sql: "SELECT toDate(timestamp) AS day,\n       avg(length(splitByChar(' ', as_path))) AS avg_path_len\nFROM bgp.bgp_updates\n\
+    WHERE collector = 'rrc00'\n  AND operation = 'A'\n  AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-01-08\
+    \ 00:00:00'\nGROUP BY day\nORDER BY day;\n"
+  evaluation_window: 1 week
+  derivation_tags:
+  - as_path_length
+- id: q018
+  title: Prefixes originated by AS15169 (Google) over a week
+  analyst_question: Which prefixes did Google (AS15169) originate during the first week of January?
+  window: 1 week
+  sql: "SELECT DISTINCT prefix\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND operation = 'A'\n  AND match(as_path,\
+    \ '(^| )15169$')\n  AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-01-08 00:00:00'\nORDER BY prefix\nLIMIT\
+    \ 200;\n"
+  evaluation_window: 1 week
+  derivation_tags:
+  - origin_as_last_token
+- id: q022
+  title: Prefixes with more than one distinct origin ASN (potential MOAS) in a day
+  analyst_question: Which prefixes were announced by more than one origin AS on Jan 14 (possible MOAS)?
+  window: 1 day
+  sql: "SELECT prefix, uniqExact(splitByChar(' ', as_path)[-1]) AS distinct_origins\nFROM bgp.bgp_updates\nWHERE collector\
+    \ = 'rrc00'\n  AND operation = 'A'\n  AND timestamp >= '2024-01-05 00:00:00' AND timestamp < '2024-01-06 00:00:00'\nGROUP\
+    \ BY prefix\nHAVING distinct_origins > 1\nORDER BY distinct_origins DESC\nLIMIT 50;\n"
+  evaluation_window: 1 day
+- id: q026
+  title: 'Route flapping detection: prefixes with high update churn (1 day)'
+  analyst_question: Which prefixes flapped (announce/withdraw repeatedly) the most on Jan 25?
+  window: 1 day
+  sql: "SELECT prefix, count(*) AS total_events,\n       countIf(operation = 'A') AS announcements,\n       countIf(operation\
+    \ = 'W') AS withdrawals\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND timestamp >= '2024-01-05 00:00:00' AND\
+    \ timestamp < '2024-01-06 00:00:00'\nGROUP BY prefix\nHAVING withdrawals > 5 AND announcements > 5\nORDER BY total_events\
+    \ DESC\nLIMIT 30;\n"
+  evaluation_window: 1 day
+- id: q028
+  title: Prefixes withdrawn without any announcement in the same window (1 hour)
+  analyst_question: Which prefixes were withdrawn between 09:00 and 10:00 on Jan 5 but were never announced during that hour?
+  window: 1 hour
+  sql: "SELECT DISTINCT w.prefix\nFROM bgp.bgp_updates AS w\nWHERE w.collector = 'rrc00'\n  AND w.operation = 'W'\n  AND w.timestamp\
+    \ >= '2024-01-05 09:00:00' AND w.timestamp < '2024-01-05 10:00:00'\n  AND w.prefix NOT IN (\n    SELECT prefix FROM bgp.bgp_updates\n\
+    \    WHERE collector = 'rrc00'\n      AND operation = 'A'\n      AND timestamp >= '2024-01-05 09:00:00' AND timestamp\
+    \ < '2024-01-05 10:00:00'\n  )\nLIMIT 100;\n"
+  evaluation_window: 1 hour
+- id: q039
+  title: Top next-hop addresses by announcement count (1 week)
+  analyst_question: Which next-hop IPs were used most frequently during the first week?
+  window: 1 week
+  sql: "SELECT next_hop, count(*) AS cnt\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND operation = 'A'\n  AND timestamp\
+    \ >= '2024-01-01 00:00:00' AND timestamp < '2024-01-08 00:00:00'\nGROUP BY next_hop\nORDER BY cnt DESC\nLIMIT 25;\n"
+  evaluation_window: 1 week
+- id: q063
+  title: Prefixes announced then withdrawn within the same hour
+  analyst_question: Which prefixes were both announced and withdrawn within the same hour on Jan 11?
+  window: 1 hour
+  sql: "SELECT prefix,\n       countIf(operation = 'A') AS ann_cnt,\n       countIf(operation = 'W') AS with_cnt\nFROM bgp.bgp_updates\n\
+    WHERE collector = 'rrc00'\n  AND timestamp >= '2024-01-05 09:00:00' AND timestamp < '2024-01-05 10:00:00'\nGROUP BY prefix\n\
+    HAVING ann_cnt > 0 AND with_cnt > 0\nORDER BY (ann_cnt + with_cnt) DESC\nLIMIT 30;\n"
+  evaluation_window: 1 hour
+- id: q067
+  title: AS adjacency extraction (edges) for a 1-hour window
+  analyst_question: What AS-to-AS adjacencies appeared in AS paths between 09:00 and 10:00 on Jan 5?
+  window: 1 hour
+  sql: "SELECT arrayJoin(arrayZip(\n         arraySlice(splitByChar(' ', as_path), 1, length(splitByChar(' ', as_path)) -\
+    \ 1),\n         arraySlice(splitByChar(' ', as_path), 2, length(splitByChar(' ', as_path)) - 1)\n       )) AS as_edge,\n\
+    \       count(*) AS cnt\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND operation = 'A'\n  AND timestamp >= '2024-01-05\
+    \ 09:00:00' AND timestamp < '2024-01-05 10:00:00'\n  AND length(splitByChar(' ', as_path)) > 1\nGROUP BY as_edge\nORDER\
+    \ BY cnt DESC\nLIMIT 50;\n"
+  evaluation_window: 1 hour
+  derivation_tags:
+  - as_adjacency_edges_fanout
+- id: q091
+  title: Correlation between path length and MED (1 day)
+  analyst_question: Is there a relationship between AS path length and MED value on Jan 14?
+  window: 1 day
+  sql: "SELECT length(splitByChar(' ', as_path)) AS path_len,\n       avg(toFloat64OrZero(toString(med))) AS avg_med,\n  \
+    \     count(*) AS cnt\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND operation = 'A'\n  AND timestamp >= '2024-01-05\
+    \ 00:00:00' AND timestamp < '2024-01-06 00:00:00'\nGROUP BY path_len\nORDER BY path_len;\n"
+  evaluation_window: 1 day
+  derivation_tags:
+  - as_path_length
+- id: q116
+  title: Prefixes with 3+ distinct origin ASNs over the 1 month evaluation window (MOAS)
+  analyst_question: Which prefixes had 3 or more distinct origin ASNs across the 1 month evaluation window (strong MOAS candidates)?
+  window: 1 month
+  sql: "SELECT prefix, uniqExact(splitByChar(' ', as_path)[-1]) AS distinct_origins, groupArray(DISTINCT splitByChar(' ',\
+    \ as_path)[-1]) AS origins\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND operation = 'A'\n  AND timestamp >=\
+    \ '2024-01-01 00:00:00' AND timestamp < '2024-02-01 00:00:00'\nGROUP BY prefix\nHAVING distinct_origins >= 3\nORDER BY\
+    \ distinct_origins DESC\nLIMIT 30;\n"
+  evaluation_window: 1 month
+- id: q120
+  title: Updates per operation type over a 3-day rolling comparison
+  analyst_question: How did daily announcement and withdrawal totals compare over Jan 20-22?
+  window: 3 days
+  sql: "SELECT toDate(timestamp) AS day,\n       countIf(operation = 'A') AS announcements,\n       countIf(operation = 'W')\
+    \ AS withdrawals\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND timestamp >= '2024-01-05 00:00:00' AND timestamp\
+    \ < '2024-01-08 00:00:00'\nGROUP BY day\nORDER BY day;\n"
+  evaluation_window: 3 days
+- id: q121
+  title: Distinct next_hop count for a specific origin AS (1 week)
+  analyst_question: How many distinct next-hop addresses did AS15169 (Google) use during the first week?
+  window: 1 week
+  sql: "SELECT uniqExact(next_hop) AS distinct_next_hops\nFROM bgp.bgp_updates\nWHERE collector = 'rrc00'\n  AND match(as_path,\
+    \ '(^| )15169$')\n  AND operation = 'A'\n  AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-01-08 00:00:00';\n"
+  evaluation_window: 1 week
+- id: q133
+  title: Weekly count of MOAS prefixes (multiple origins in the same week, 1 month)
+  analyst_question: How did MOAS-prefix counts (2+ distinct origins) trend week over week in the 1 month evaluation window?
+  window: 1 month
+  sql: "SELECT toStartOfWeek(timestamp) AS week_start, count(*) AS moas_prefix_count\nFROM (\n  SELECT toStartOfWeek(timestamp)\
+    \ AS timestamp, prefix, uniqExact(splitByChar(' ', as_path)[-1]) AS origins\n  FROM bgp.bgp_updates\n  WHERE collector\
+    \ = 'rrc00'\n    AND operation = 'A'\n    AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-02-01 00:00:00'\n\
+    \  GROUP BY timestamp, prefix\n  HAVING origins > 1\n)\nGROUP BY week_start\nORDER BY week_start;\n"
+  evaluation_window: 1 month
+- id: q139
+  title: Prefix reachability status snapshot (argMax) at end of a day
+  analyst_question: What is the last known operation for each prefix as of end-of-day Jan 5?
+  window: 1 day
+  sql: "SELECT prefix, argMax(operation, timestamp) AS last_operation, max(timestamp) AS last_seen\nFROM bgp.bgp_updates\n\
+    WHERE collector = 'rrc00'\n  AND timestamp >= '2024-01-05 00:00:00' AND timestamp < '2024-01-06 00:00:00'\nGROUP BY prefix\n\
+    LIMIT 200;\n"
+  evaluation_window: 1 day
+- id: q200
+  title: 'Final data quality check: rows with unparseable numeric fields'
+  analyst_question: How many rows in the 1 month evaluation window have non-numeric or malformed local_pref or med values,
+    indicating a data quality issue?
+  window: 1 month
+  sql: "SELECT\n  countIf(toString(local_pref) != '' AND toInt64OrNull(toString(local_pref)) IS NULL) AS bad_local_pref,\n\
+    \  countIf(toString(med) != '' AND toInt64OrNull(toString(med)) IS NULL) AS bad_med\nFROM bgp.bgp_updates\nWHERE collector\
+    \ = 'rrc00'\n  AND timestamp >= '2024-01-01 00:00:00' AND timestamp < '2024-02-01 00:00:00';\n"
+  evaluation_window: 1 month
